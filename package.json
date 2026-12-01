@@ -1,0 +1,17 @@
+{
+  "name": "pagedb-vm-disk",
+  "private": true,
+  "type": "module",
+  "description": "Spike: a Linux VM (unkernel) in a Durable Object whose disk lives on pagedb-style tiers (R2 base + SQLite overlay + fold)",
+  "license": "MIT",
+  "dependencies": {
+    "unkernel": "0.2.0-261127-3b71fa5"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261129.1",
+    "@types/node": "^22.20.7",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3",
+    "wrangler": "4.169.0"
+  }
+}

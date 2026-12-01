@@ -1,0 +1,4 @@
+assets/*.erofs
+.dev.vars
+.env
+.wrangler/

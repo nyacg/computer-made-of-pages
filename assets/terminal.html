@@ -1,0 +1,135 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>a computer made of pages</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css">
+<style>
+  :root { --bg: #0d0f12; --fg: #d6d3c4; --dim: #7c8088; --acc: #ffb454; --ok: #95e6cb; --bad: #f07178; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 13px ui-monospace, "SF Mono", Menlo, monospace; height: 100vh; display: flex; flex-direction: column; }
+  header { padding: 8px 12px; display: flex; gap: 14px; align-items: center; border-bottom: 1px solid #22262d; flex-wrap: wrap; }
+  header a.home { color: var(--acc); text-decoration: none; font-weight: 700; }
+  #id { color: var(--dim); }
+  #status { color: var(--ok); }
+  #status.bad { color: var(--bad); }
+  .spacer { flex: 1; }
+  button { background: #1a1e24; color: var(--fg); border: 1px solid #2c323b; border-radius: 6px; padding: 4px 10px; font: inherit; cursor: pointer; }
+  button:hover { border-color: var(--acc); color: var(--acc); }
+  button:disabled { opacity: .5; cursor: default; }
+  #term { flex: 1; padding: 6px 8px; min-height: 0; }
+  footer { padding: 6px 12px; border-top: 1px solid #22262d; color: var(--dim); display: flex; gap: 18px; flex-wrap: wrap; }
+  footer b { color: var(--fg); font-weight: 500; }
+  #toast { position: fixed; right: 16px; bottom: 44px; background: #1a1e24; border: 1px solid var(--acc); color: var(--acc); padding: 8px 12px; border-radius: 8px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  #toast.on { opacity: 1; }
+</style>
+</head>
+<body>
+<header>
+  <a class="home" href="/">▚ a computer made of pages</a>
+  <span id="id"></span>
+  <span id="status">connecting…</span>
+  <span class="spacer"></span>
+  <button id="copy" title="This URL is the only key to this machine">copy link</button>
+  <button id="save" title="Fold this machine's recent writes into R2 now">save to R2</button>
+  <button id="fork" title="A new machine that starts as a copy of this one (no bytes copied)">fork</button>
+</header>
+<div id="term"></div>
+<footer>
+  <span>disk <b id="f-size">4 GiB</b></span>
+  <span>unsaved writes <b id="f-ovl">–</b></span>
+  <span>pages in R2 <b id="f-pages">–</b></span>
+  <span>saves <b id="f-gens">–</b></span>
+  <span>cached here <b id="f-cache">–</b></span>
+  <span>R2 fetches <b id="f-r2">–</b></span>
+</footer>
+<div id="toast"></div>
+<script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js"></script>
+<script>
+// Public machines live at /m/ID; the admin console at /console?m=NAME&token=T.
+const pub = location.pathname.match(/^\/m\/([a-z0-9]{20})$/);
+const q = new URLSearchParams(location.search);
+const id = pub ? pub[1] : (q.get("m") || "demo");
+const token = q.get("token") || "";
+const wsPath = pub ? `/m/${id}/ws?` : `/ws?m=${encodeURIComponent(id)}&token=${encodeURIComponent(token)}&`;
+document.getElementById("id").textContent = pub ? id.slice(0, 6) + "…" : id;
+document.title = `${id.slice(0, 6)} · a computer made of pages`;
+if (!pub) for (const b of ["save", "fork"]) document.getElementById(b).disabled = true;
+
+const status = document.getElementById("status");
+const toast = msg => { const t = document.getElementById("toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("on"), 2600); };
+const term = new Terminal({ fontSize: 13, cursorBlink: true, theme: { background: "#0d0f12", foreground: "#d6d3c4", cursor: "#ffb454" } });
+const fit = new FitAddon.FitAddon();
+term.loadAddon(fit);
+term.open(document.getElementById("term"));
+fit.fit();
+term.write("\x1b[38;5;215m▚\x1b[0m booting a computer… its disk is 4 GiB of 64 KiB pages in R2\r\n");
+
+const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${wsPath}cols=${term.cols}&rows=${term.rows}`);
+ws.binaryType = "arraybuffer";
+let first = true;
+ws.onmessage = ev => {
+  if (typeof ev.data === "string") {
+    const msg = JSON.parse(ev.data);
+    if (msg.status) status.textContent = msg.status;
+    // A command typed on the landing page's computer: run it once the shell is up.
+    if (msg.status?.startsWith("ready") && q.get("run")) {
+      const run = q.get("run");
+      history.replaceState(null, "", location.pathname);
+      setTimeout(() => ws.readyState === 1 && ws.send(run + "\r"), 700);
+    }
+    if (msg.error) { status.textContent = "error: " + msg.error; status.classList.add("bad"); }
+    return;
+  }
+  if (first) {
+    first = false;
+    term.write("\x1b[2m(you are root. the internet works: try \x1b[22mapk add python3\x1b[2m.)\x1b[0m\r\n");
+    term.write("\x1b[2m(ask the computer: \x1b[22m\x1b[38;5;215magent \"make a cowsay in python and run it\"\x1b[39m\x1b[2m · agent -c to follow up)\x1b[0m\r\n");
+  }
+  term.write(new Uint8Array(ev.data));
+};
+ws.onclose = () => { status.textContent += " · disconnected (reload to reconnect)"; };
+term.onData(d => ws.readyState === 1 && ws.send(d));
+term.onResize(({ cols, rows }) => ws.readyState === 1 && ws.send(`\x00resize:${cols}x${rows}`));
+addEventListener("resize", () => fit.fit());
+term.focus();
+
+document.getElementById("copy").onclick = async () => {
+  await navigator.clipboard.writeText(location.href);
+  toast("copied. anyone with this link has root on this machine.");
+};
+document.getElementById("save").onclick = async e => {
+  e.target.disabled = true;
+  try {
+    const r = await (await fetch(`/m/${id}/save`, { method: "POST" })).json();
+    toast(r.error ? "save failed: " + r.error : r.gen ? `saved: ${r.pages} pages (${(r.bytes / 1048576).toFixed(1)} MiB) to R2 as save #${r.gen}` : "nothing new to save");
+  } finally { e.target.disabled = false; poll(); }
+};
+document.getElementById("fork").onclick = async e => {
+  if (!confirm("Fork this machine? It stops here, saves to R2, and you land on a new machine that starts as an exact copy.")) return;
+  e.target.disabled = true;
+  status.textContent = "forking…";
+  const r = await (await fetch(`/m/${id}/fork`, { method: "POST" })).json();
+  if (r.id) location.href = `/m/${r.id}`;
+  else { status.textContent = "fork failed: " + r.error; status.classList.add("bad"); e.target.disabled = false; }
+};
+
+const mib = b => b >= 1048576 ? (b / 1048576).toFixed(1) + " MiB" : (b / 1024).toFixed(0) + " KiB";
+async function poll() {
+  try {
+    const url = pub ? `/m/${id}/info` : `/admin/info?m=${encodeURIComponent(id)}`;
+    const i = await (await fetch(url, { headers: token ? { authorization: "Bearer " + token } : {} })).json();
+    document.getElementById("f-ovl").textContent = mib(i.ovlBytes);
+    document.getElementById("f-pages").textContent = i.mappedPages;
+    document.getElementById("f-gens").textContent = i.gens;
+    document.getElementById("f-cache").textContent = `${mib(i.pcachePages * 65536)}`;
+    document.getElementById("f-r2").textContent = i.r2Gets ?? i.stats?.r2Gets ?? 0;
+  } catch {}
+}
+poll();
+setInterval(poll, 4000);
+</script>
+</body>
+</html>

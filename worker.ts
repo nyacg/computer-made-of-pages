@@ -1,0 +1,165 @@
+// pagedb-vm-disk: a Linux machine per name, its disk in R2.
+//
+// Public, no auth: the machine's id is its only key (20 random [a-z0-9], ~103 bits).
+//   GET  /                        landing page
+//   GET  /new                     mint a random id, redirect to /m/ID
+//   GET  /m/ID                    browser terminal
+//   GET  /m/ID/ws                 the terminal's WebSocket (a root shell on a pty)
+//   GET  /m/ID/info               disk state for the status bar
+//   POST /m/ID/save               fold the overlay into R2 now
+//   POST /m/ID/fork               checkpoint ID, make a new machine on the same R2 data: {id}
+//
+// Admin (ADMIN_TOKEN: Authorization: Bearer, or ?token= for the browser), for bench.mjs:
+//   GET  /console?m=NAME&token=T  browser terminal for any machine name
+//   GET  /ws?m=NAME&token=T       its WebSocket
+//   POST /exec?m=NAME             body: a shell command; JSON {stdout, stderr, code, ms, boot?, disk}
+//   GET  /admin/info?m=           disk and VM state
+//   POST /admin/{fold,evict,stop,checkpoint,reset}?m=   (evict&edge also bypasses the edge cache)
+//   POST /admin/mode?m=&v=prefill|pump|direct
+//   POST /admin/fork?from=&to=    checkpoint `from`, then point `to` at the same R2 data
+import { forkHead, type MissMode } from "./paged-disk";
+import { Vm, type Env } from "./vm";
+
+export { Vm, Session } from "./vm";
+
+const json = (v: unknown, status = 200) => new Response(JSON.stringify(v, null, 2), { status, headers: { "content-type": "application/json" } });
+const MACHINE = /^[a-z0-9][a-z0-9-]{0,62}$/;
+const PUBLIC_ID = /^[a-z0-9]{20}$/;
+
+function newId(): string {
+	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
+	const bytes = crypto.getRandomValues(new Uint8Array(20));
+	return [...bytes].map(b => alphabet[b % 36]).join("");
+}
+
+function machineParam(url: URL, name = "m"): string {
+	const m = url.searchParams.get(name) ?? "";
+	if (!MACHINE.test(m)) throw new HttpError(400, `?${name}= must match ${MACHINE}`);
+	return m;
+}
+
+class HttpError extends Error {
+	constructor(public status: number, message: string) { super(message); }
+}
+
+function authorized(request: Request, url: URL, env: Env) {
+	if (!env.ADMIN_TOKEN) return false;
+	const given = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? url.searchParams.get("token");
+	return given === env.ADMIN_TOKEN;
+}
+
+export default {
+	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+		const url = new URL(request.url);
+		try {
+			const vm = (m: string) => env.VM.getByName(m) as unknown as DurableObjectStub<Vm>;
+			const page = (name: string) => env.ASSETS.fetch(new URL(`/${name}`, url));
+			if (url.pathname === "/") return page("landing.html");
+			if (url.pathname === "/compare.json") return page("compare.json");
+			// ?run=CMD rides along: the terminal types it once the machine is up.
+			if (url.pathname === "/new") return Response.redirect(new URL(`/m/${newId()}${url.search}`, url).toString(), 302);
+			const pub = url.pathname.match(/^\/m\/([^/]+)(?:\/(ws|info|save|fork))?$/);
+			if (pub) {
+				const id = pub[1];
+				if (!PUBLIC_ID.test(id)) throw new HttpError(404, "no such machine");
+				switch (pub[2]) {
+					case undefined: return page("terminal.html");
+					case "ws": return terminal(request, vm(id), id, url, ctx);
+					case "info": {
+						const i = await vm(id).info(id);
+						return json({ running: i.running, sessions: i.sessions, boot: i.boot, sizeBytes: i.sizeBytes, ovlBytes: i.ovlBytes, mappedPages: i.mappedPages, gens: i.gens, pcachePages: i.pcachePages, pcacheLimit: i.pcacheLimit, missMode: i.missMode, r2Gets: i.stats.r2Gets, cacheHits: i.stats.cacheHits });
+					}
+					case "save": {
+						if (request.method !== "POST") throw new HttpError(405, "POST");
+						const f = await vm(id).fold(id);
+						return json(f ? { gen: f.gen, pages: f.pages, bytes: f.bytes, ms: f.ms } : { gen: null, note: "nothing to save" });
+					}
+					case "fork": {
+						if (request.method !== "POST") throw new HttpError(405, "POST");
+						const to = newId();
+						await vm(id).checkpoint(id);
+						await forkHead(env.BUCKET, id, to);
+						return json({ id: to });
+					}
+				}
+			}
+			if (!authorized(request, url, env)) return new Response("unauthorized\n", { status: 401 });
+			// A reset object (memory or CPU limit) comes back fresh; its state is in SQLite and R2.
+			const retry = async <T>(fn: () => Promise<T>): Promise<T> => {
+				for (let attempt = 1; ; attempt++) {
+					try { return await fn(); } catch (e) {
+						// Not a CPU-limit reset: that is a guest that spun (see README), and would spin again.
+						if (attempt >= 3 || !/exceeded its memory limit|storage operation exceeded timeout|object was reset/.test(String((e as Error)?.message))) throw e;
+						console.log(`[retry] ${(e as Error).message}`);
+					}
+				}
+			};
+			switch (url.pathname) {
+				// html_handling is off (wrangler.jsonc): otherwise assets redirects and drops ?token=.
+				case "/console": return page("terminal.html");
+				case "/ws": return terminal(request, vm(machineParam(url)), machineParam(url), url, ctx);
+				case "/exec": {
+					if (request.method !== "POST") throw new HttpError(405, "POST a command");
+					const m = machineParam(url);
+					const cmd = await request.text();
+					return json(await retry(() => vm(m).exec(m, cmd, Number(url.searchParams.get("timeout") ?? 120_000))));
+				}
+				case "/admin/info": { const m = machineParam(url); return json(await vm(m).info(m)); }
+				case "/admin/fold": { const m = machineParam(url); return json(await vm(m).fold(m)); }
+				case "/admin/evict": { const m = machineParam(url); return json(await vm(m).evict(m, url.searchParams.has("edge"))); }
+				case "/admin/stop": { const m = machineParam(url); return json(await vm(m).stop(m)); }
+				case "/admin/checkpoint": { const m = machineParam(url); return json(await vm(m).checkpoint(m)); }
+				case "/admin/reset": { const m = machineParam(url); return json(await vm(m).reset(m)); }
+				case "/admin/mode": { const m = machineParam(url); return json(await vm(m).setMode(m, url.searchParams.get("v") as MissMode)); }
+				case "/admin/fork": {
+					const from = machineParam(url, "from"), to = machineParam(url, "to");
+					const checkpoint = await vm(from).checkpoint(from);
+					const head = await forkHead(env.BUCKET, from, to);
+					return json({ from: checkpoint.head.gen, to, head });
+				}
+			}
+			return new Response("not found\n", { status: 404 });
+		} catch (e) {
+			const status = e instanceof HttpError ? e.status : 500;
+			return json({ error: String((e as Error)?.message ?? e) }, status);
+		}
+	},
+} satisfies ExportedHandler<Env>;
+
+/** Bridge a browser WebSocket to a pty session in the machine's object. */
+async function terminal(request: Request, stub: DurableObjectStub<Vm>, m: string, url: URL, ctx: ExecutionContext): Promise<Response> {
+	if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") throw new HttpError(426, "expected a WebSocket");
+	const [client, server] = Object.values(new WebSocketPair());
+	server.accept();
+	const cols = Number(url.searchParams.get("cols") ?? 100), rows = Number(url.searchParams.get("rows") ?? 30);
+	ctx.waitUntil((async () => {
+		let session: Awaited<ReturnType<typeof stub.open>> | undefined;
+		try {
+			server.send(JSON.stringify({ status: "booting…" }));
+			const t0 = Date.now();
+			session = await stub.open(m, cols, rows);
+			server.send(JSON.stringify({ status: `ready (${Date.now() - t0} ms)` }));
+			const s = session;
+			server.addEventListener("message", ev => {
+				const msg = typeof ev.data === "string" ? ev.data : new TextDecoder().decode(ev.data as ArrayBuffer);
+				if (msg.startsWith("\x00resize:")) {
+					const [c, r] = msg.slice(8).split("x").map(Number);
+					void s.resize(c, r);
+				} else void s.write(msg);
+			});
+			server.addEventListener("close", () => void s.close());
+			// This loop is the live request that keeps the guest moving (and fetches its disk misses).
+			for (;;) {
+				const out = await s.read();
+				if (out === null) break;
+				server.send(out);
+			}
+			server.close(1000, "session ended");
+		} catch (e) {
+			try { server.send(JSON.stringify({ error: String((e as Error)?.message ?? e) })); server.close(1011, "error"); } catch {}
+		} finally {
+			await session?.close().catch(() => {});
+		}
+	})());
+	return new Response(null, { status: 101, webSocket: client });
+}

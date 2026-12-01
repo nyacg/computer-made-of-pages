@@ -1,0 +1,87 @@
+# spikes/vm-disk: a Linux VM in a Durable Object, its disk in R2
+
+A machine per name. Each runs [unkernel](https://github.com/pithings/unkernel) (Linux compiled to
+wasm; aarch64 Alpine user space under its kwemu emulator) inside one Durable Object, the way
+[computerplease.dev](https://github.com/southpolesteve/computerplease) does. The difference is the
+data disk: computerplease keeps it in the object's SQLite (128 MiB). Here it is a 4 GiB ext4 whose
+durable home is R2, served through pagedb's tiers:
+
+```
+guest read ──> overlay (dirty 4 KiB blocks, SQLite) ──> RAM LRU (64 KiB pages) ──> SQLite page cache
+           ──> edge Cache API ──> R2 (1 MiB ranged GETs, 6 at a time)
+
+guest write ─> overlay, one SQLite transaction per write (the output gate makes it durable)
+fold ────────> pages the overlay touched -> a new generation of 4 MiB parts in R2;
+               page map + head published to R2; overlay rows dropped
+```
+
+| R2 key | what |
+|---|---|
+| `vm/base/<id>/part-NNNNNN`, `manifest.json` | the base: unkernel's own `kwdata` ext4 template (the wasm section `unkernel.datadisk`), only parts with data |
+| `vm/layer/<machine>/g<gen>/part-NNNNNN` | fold generations: changed 64 KiB pages, packed, append-only |
+| `vm/machine/<machine>/head.json`, `map-g<gen>.bin` | the machine: base id, generations, page → (gen, slot) map |
+
+So the object is a cache. `reset` wipes it and the machine comes back from its head;
+`fork` writes a second head that points at the same generations, without copying any page.
+
+## Running
+
+```sh
+npm install                                  # unkernel, wrangler, tsx (spike-local)
+gh release download v0.2.0-261127-3b71fa5 -R pithings/unkernel -p alpine.erofs -D assets
+node --import tsx --test paged-disk.test.ts  # the disk against a reference array
+echo ADMIN_TOKEN=local > .dev.vars && npx wrangler dev --local
+# deploy (from the repo root so wrangler finds the Cloudflare token in .env):
+npx wrangler deploy -c spikes/vm-disk/wrangler.jsonc
+npx wrangler secret put ADMIN_TOKEN -c spikes/vm-disk/wrangler.jsonc
+node bench.mjs https://pagedb-vm-disk.do-pool-lab.workers.dev $TOKEN vm1 64
+```
+
+Public, no auth (the URL is the key): `https://pagedb-vm-disk.do-pool-lab.workers.dev/` is the landing
+page, and `/new` mints a random 20-character id and redirects to the machine's terminal at `/m/<id>`.
+That URL is the only key: about 103 bits of security through obscurity. The terminal page can save
+the machine to R2 and fork it.
+
+- **Network** (`net.ts`): unkernel's `NetStack` (TCP/IP in the host) over Workers' outbound sockets,
+  with DNS over HTTPS. Only TCP to ports 80 and 443, at most 16 connections, no private or reserved addresses.
+- **Agent** (`agent.ts`): `agent "…"` in the guest is an unkernel host command. The model,
+  `@cf/deepseek-ai/deepseek-v4.1-flash-1017` on Workers AI, runs in the Durable Object, and its
+  tools (`sh`, `read_file`, `write_file`) run back in the VM as the calling user. Each run is its
+  own request to the object (`runHostJob`), started by whichever request is driving the guest.
+  Limited to 30 prompts an hour and 150 a day per machine. `agent -c` follows up and `agent --reset` forgets.
+
+Admin (`ADMIN_TOKEN`): `/console?m=NAME&token=TOKEN` (a terminal for any name), `POST /exec?m=NAME`
+(body: a shell command, run as root), and `/admin/{info,fold,evict,stop,checkpoint,reset,mode,fork}`.
+`bench.mjs` uses these; see `worker.ts`.
+
+## Miss modes (`/admin/mode?v=`)
+
+A guest read whose page is not in the object is the open question: computerplease found that a
+block read returning a Promise could leave the guest stalled in workerd, so it keeps every read
+synchronous. The spike has three answers:
+
+- `prefill`: fetch every non-zero page into SQLite before boot; every read is synchronous. Bounded by the object's storage (`PCACHE_PAGES`).
+- `pump`: the read returns a Promise and queues its pages; whichever live request is driving the guest (an `/exec`, the terminal's read loop) fetches them (`PagedDisk.drive`).
+- `direct`: the read fetches by itself.
+
+Results: [bench/results/vm1-vm-disk.md](../../bench/results/vm1-vm-disk.md). In short:
+- In production, both `pump` and `direct` lazy reads completed every cold read without a stall. A cold read of 16 MiB takes 2.1–2.3 s from R2, about 0.5 s from the edge cache, and 0.2 s from SQLite.
+- A wiped object rebuilt itself from R2 with matching hashes.
+- Forks share all data.
+
+Open problem: occasionally the guest spins without yielding and the object stops answering until the CPU limit (5 minutes) resets it.
+
+## Files
+
+- `paged-disk.ts`: the block device (overlay, page map, tiers, fold, head, fork). No unkernel imports, so it is tested in node.
+- `paged-disk.test.ts`: random I/O against a reference array, with folds, evictions, reopen, restore from R2, fork, a fold racing a write.
+- `vm.ts`: the `Vm` object (boot, exec, pty sessions, folds run after the request that filled the overlay), after computerplease's `src/tenant.ts`. No alarms while a guest runs: an alarm invocation can become the request that last woke the kernel.
+- `base.ts`: the base from the kernel's data-disk template.
+- `worker.ts`: routes and the terminal's WebSocket bridge. `assets/terminal.html`: the terminal.
+- `assets/landing.html`: the landing page, with no build step. It opens as a grey corporate page ("PageCorp®") with one odd thing on it, a 64 KiB page. Taking the page melts the cover into a WebGL world with a synthesized soundtrack. Text typed into the walking computer runs on a new machine (`/new?run=`). Escape returns to the grey page, and `?awake` skips it. After psychoscript.com.
+- `assets/compare.json`: the comparison with computerplease, E2B, Daytona and others (list prices, 2026-12-01).
+- `net.ts`: the guest's network. `agent.ts`: the `agent` command.
+- `wait-async.ts`: computerplease's workerd fix for `Atomics.waitAsync` (MIT).
+- `bench.mjs`: the scenarios in the results doc.
+
+unkernel is GPL-2.0 (kernel) / MIT (JS); it stays a dependency of this spike only.

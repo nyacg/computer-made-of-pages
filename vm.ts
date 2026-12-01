@@ -1,0 +1,392 @@
+// One machine per Durable Object: unkernel (Linux in wasm, aarch64 user space under kwemu) with
+// its data disk on PagedDisk. The VM lifecycle follows computerplease's src/tenant.ts
+// (https://github.com/southpolesteve/computerplease, MIT): one kernel per isolate, boot inside a
+// live request, and every guest wait driven from a live request.
+import "./wait-async";
+import { DurableObject, RpcTarget } from "cloudflare:workers";
+import { BaseDisk, createKernel, type KernelInstance, type Pty } from "unkernel/web";
+import kernelWasm from "unkernel/unkernel.wasm";
+import { ensureBase } from "./base";
+import { GuestNet } from "./net";
+import { Agent } from "./agent";
+import type { HostCommandContext } from "unkernel/web";
+import { PagedDisk, type DiskStats, type MissMode, type Storage } from "./paged-disk";
+
+if (!("location" in globalThis)) {
+	Object.defineProperty(globalThis, "location", { value: new URL("https://unkernel.invalid/") });
+}
+
+export interface Env {
+	VM: DurableObjectNamespace<Vm>;
+	BUCKET: R2Bucket;
+	ASSETS: Fetcher;
+	ADMIN_TOKEN?: string;
+	MISS_MODE?: string;
+	FOLD_BYTES?: string;
+	RAM_PAGES?: string;
+	PCACHE_PAGES?: string;
+	GUEST_MIB?: string;
+	AI: Ai;
+}
+
+// unkernel runs one kernel per thread, and Cloudflare may put several objects in one isolate.
+let kernelInUse = false;
+async function acquireKernel() {
+	const deadline = Date.now() + 10_000;
+	while (kernelInUse) {
+		if (Date.now() >= deadline) throw new Error("another machine holds this isolate's kernel");
+		await new Promise(r => setTimeout(r, 100));
+	}
+	kernelInUse = true;
+}
+
+const MODES: MissMode[] = ["prefill", "pump", "direct"];
+
+const diff = (a: DiskStats, b: DiskStats) => Object.fromEntries(Object.entries(a).map(([k, v]) => [k, v - b[k as keyof DiskStats]]).filter(([, v]) => v)) as Partial<DiskStats>;
+
+export interface ExecReply {
+	stdout: string;
+	stderr: string;
+	code: number | null;
+	ms: number;
+	boot?: BootInfo;
+	timedOut?: boolean;
+	pendingMisses?: number;
+	disk: Partial<DiskStats>;
+}
+export interface BootInfo { ms: number; prefill?: { pages: number; fetched: number; ms: number }; mode: MissMode; attempts: number }
+
+export class Vm extends DurableObject<Env> {
+	#disk?: PagedDisk;
+	#diskOpening?: Promise<PagedDisk>;
+	#guest?: Promise<KernelInstance>;
+	#boot?: BootInfo;
+	#sessions = new Set<Session>();
+	#lastUse = Date.now();
+	#poisoned = false;
+	// Host commands (`agent`) start on the kernel's vsock path, where Worker I/O cannot begin.
+	// Each becomes its own request to this object (runHostJob), started by whichever live request
+	// is driving the guest (see #drive), as computerplease's host bridge does.
+	#jobs = new Map<string, () => Promise<void>>();
+	#starts: string[] = [];
+	#hostNeed?: { promise: Promise<void>; resolve: () => void };
+	#vm?: KernelInstance;
+	#agent?: Agent;
+
+	/** Run `until` in this request, serving the guest's disk misses and starting host commands. */
+	async #drive<T>(disk: PagedDisk, until: Promise<T>): Promise<T> {
+		const done = until.then(v => ({ v }));
+		for (;;) {
+			const r = await Promise.race([done, disk.needed().then(() => null), this.#hostNeeded().then(() => null)]);
+			if (r) return r.v;
+			await disk.pump();
+			for (const token of this.#starts.splice(0)) {
+				const self = this.env.VM.get(this.ctx.id) as unknown as { runHostJob(t: string): Promise<void> };
+				this.ctx.waitUntil(self.runHostJob(token).catch(e => console.log(`[host] job ${token}: ${e}`)));
+			}
+		}
+	}
+
+	#hostNeeded(): Promise<void> {
+		if (this.#starts.length) return Promise.resolve();
+		if (!this.#hostNeed) {
+			let resolve!: () => void;
+			this.#hostNeed = { promise: new Promise<void>(r => (resolve = r)), resolve };
+		}
+		return this.#hostNeed.promise;
+	}
+
+	/** A host command's whole run, in a request of its own. */
+	async runHostJob(token: string) {
+		const job = this.#jobs.get(token);
+		this.#jobs.delete(token);
+		if (job) await job();
+	}
+
+	#hostCommand(run: () => Promise<number>): Promise<number> {
+		return new Promise<number>(resolve => {
+			const token = crypto.randomUUID();
+			this.#jobs.set(token, async () => {
+				let code = 1;
+				try { code = await run(); } catch (e) { console.log(`[host] ${e}`); }
+				resolve(code);
+			});
+			this.#starts.push(token);
+			this.#hostNeed?.resolve();
+			this.#hostNeed = undefined;
+		});
+	}
+
+	#agentCommand(disk: PagedDisk) {
+		this.#agent ??= new Agent(this.ctx.storage.kv, this.env.AI, async (argv, o) => {
+			const vm = this.#vm;
+			if (!vm) throw new Error("the machine is not running");
+			const signal = AbortSignal.any([o.signal, AbortSignal.timeout(o.timeoutS * 1000)]);
+			try {
+				const r = await this.#drive(disk, vm.exec(argv[0], argv.slice(1), { user: o.uid, cwd: o.cwd, env: { TERM: "dumb" }, signal, timeout: 10_000 }));
+				return { code: r.exitCode, out: r.stdout + r.stderr, timedOut: false };
+			} catch (e) {
+				if (signal.aborted && !o.signal.aborted) return { code: null, out: "", timedOut: true };
+				throw e;
+			}
+		});
+		const agent = this.#agent;
+		return { agent: (c: HostCommandContext) => this.#hostCommand(() => agent.run(c)) };
+	}
+
+	#machine(m: string) {
+		const kv = this.ctx.storage.kv;
+		const bound = kv.get<string>("machine");
+		if (bound && bound !== m) throw new Error(`this object is machine ${bound}`);
+		if (!bound) kv.put("machine", m);
+	}
+
+	async #openDisk(m: string): Promise<PagedDisk> {
+		this.#machine(m);
+		if (this.#disk) return this.#disk;
+		this.#diskOpening ??= (async () => {
+			const base = await ensureBase(this.env.BUCKET, kernelWasm);
+			const mode = (this.ctx.storage.kv.get<string>("missMode") ?? this.env.MISS_MODE ?? "prefill") as MissMode;
+			const disk = await PagedDisk.open({
+				storage: this.ctx.storage as unknown as Storage, // SqlStorage, typed loosely in paged-disk.ts
+				bucket: this.env.BUCKET,
+				cache: await caches.open("vmdisk"),
+				machine: m,
+				base,
+				missMode: mode,
+				ramPages: Number(this.env.RAM_PAGES ?? 128),
+				pcachePages: Number(this.env.PCACHE_PAGES ?? 4096),
+				log: s => console.log(s),
+			});
+			disk.cacheSalt = this.ctx.storage.kv.get<string>("cacheSalt") ?? "";
+			return (this.#disk = disk);
+		})().finally(() => { this.#diskOpening = undefined; });
+		return this.#diskOpening;
+	}
+
+	/**
+	 * After an isolate memory reset, this instance's storage handle can fail every query (as
+	 * computerplease found), so every guest block I/O fails and ext4 will not mount. Drop the
+	 * instance; the Worker retries on a fresh one.
+	 */
+	#checkStorage() {
+		try {
+			this.ctx.storage.sql.exec("SELECT 1");
+		} catch (e) {
+			console.log(`[storage] broken handle: ${(e as Error)?.message}`);
+			this.ctx.abort("storage handle broken after a memory reset; object was reset");
+		}
+	}
+
+	async #ensure(m: string): Promise<{ vm: KernelInstance; disk: PagedDisk; booted?: BootInfo }> {
+		this.#lastUse = Date.now();
+		this.#checkStorage();
+		const disk = await this.#openDisk(m);
+		if (this.#guest) return { vm: await this.#guest, disk };
+		const boot = (this.#guest = this.#start(disk).catch(e => {
+			this.#guest = undefined;
+			this.#checkStorage();
+			throw e;
+		}));
+		const vm = await boot;
+		// No alarms while a guest runs: an alarm invocation can become the request that last woke
+		// the kernel, and when it ends the guest stops making progress (see alarm()).
+		await this.ctx.storage.deleteAlarm();
+		return { vm, disk, booted: this.#boot };
+	}
+
+	async #start(disk: PagedDisk): Promise<KernelInstance> {
+		const t0 = Date.now();
+		let prefill: BootInfo["prefill"];
+		if (disk.missMode === "prefill") {
+			const p0 = Date.now();
+			prefill = { ...(await disk.prefill()), ms: Date.now() - p0 };
+		}
+		const res = await this.env.ASSETS.fetch("https://assets.internal/alpine.erofs");
+		if (!res.ok) throw new Error("missing alpine.erofs asset");
+		const distro = new Uint8Array(await res.arrayBuffer());
+		await acquireKernel();
+		try {
+			for (let attempt = 1; ; attempt++) {
+				const vm = await this.#drive(disk, createKernel({
+					kernel: kernelWasm,
+					jit: false,
+					memoryMiB: Number(this.env.GUEST_MIB ?? 64),
+					memoryFallbackMiB: [],
+					distro: new BaseDisk({ size: distro.length, read: (at, n) => distro.subarray(at, at + n) }),
+					disks: [disk],
+					net: new GuestNet(),
+					commands: this.#agentCommand(disk),
+					log: s => {
+						console.log(s);
+						// The isolate went over 128 MB (often while allocating this guest) and this
+						// instance's storage now fails; block I/O reports it here.
+						if (/exceeded its memory limit/.test(s)) this.#poisoned = true;
+					},
+				}));
+				const controller = new AbortController();
+				const timer = setTimeout(() => controller.abort(), 8000);
+				try {
+					// Same as computerplease: the root's upper layer is on the data disk, and /data is
+					// mounted sync so each guest write reaches SQLite before the guest moves on.
+					const r = await this.#drive(disk, vm.exec("/bin/sh", ["-c", "if grep -qx 'upper=data' /run/kw-base && mount -o remount,sync /data; then exit 0; fi; cat /run/kw-base >&2; dmesg | grep -iE 'wdb|ext4|kwblk|i/o|error|overlay' | tail -25 >&2; exit 1"], { user: "root", signal: controller.signal, timeout: 7500 }));
+					if (r.exitCode !== 0) throw new Error(`guest setup failed: ${r.stderr}`);
+					this.#boot = { ms: Date.now() - t0, prefill, mode: disk.missMode, attempts: attempt };
+					console.log(`[boot] ${JSON.stringify(this.#boot)}`);
+					this.ctx.waitUntil(vm.exited.finally(() => { kernelInUse = false; }));
+					this.#vm = vm;
+					return vm;
+				} catch (e) {
+					await vm.stop();
+					if (this.#poisoned) this.ctx.abort("isolate exceeded its memory limit during boot; object was reset");
+					if (!controller.signal.aborted || attempt >= 3) throw e;
+				} finally {
+					clearTimeout(timer);
+				}
+			}
+		} catch (e) {
+			kernelInUse = false;
+			throw e;
+		}
+	}
+
+	/** Run a command as root; the reply carries what the disk did meanwhile. */
+	async exec(m: string, cmd: string, timeoutMs = 120_000): Promise<ExecReply> {
+		const { vm, disk, booted } = await this.#ensure(m);
+		const before = { ...disk.stats };
+		const t0 = Date.now();
+		const signal = AbortSignal.timeout(timeoutMs);
+		try {
+			const r = await this.#drive(disk, vm.exec("/bin/sh", ["-c", cmd], { user: "root", signal, timeout: 10_000 }));
+			return { stdout: r.stdout, stderr: r.stderr, code: r.exitCode, ms: Date.now() - t0, boot: booted, disk: diff(disk.stats, before) };
+		} catch (e) {
+			if (!signal.aborted) throw e;
+			return { stdout: "", stderr: String(e), code: null, ms: Date.now() - t0, boot: booted, timedOut: true, pendingMisses: disk.info().pendingMisses, disk: diff(disk.stats, before) };
+		} finally {
+			this.#lastUse = Date.now();
+			this.#maybeFold();
+		}
+	}
+
+	/** Fold in the background of the request that just used the guest, once the overlay is big. */
+	#maybeFold() {
+		const disk = this.#disk;
+		if (!disk || disk.folding || disk.ovlBytes < Number(this.env.FOLD_BYTES ?? 4 << 20)) return;
+		this.ctx.waitUntil(disk.fold().catch(e => console.log(`[fold] failed: ${e}`)));
+	}
+
+	/** A root shell on a pty, for the browser terminal. */
+	async open(m: string, cols: number, rows: number): Promise<Session> {
+		const { vm, disk } = await this.#ensure(m);
+		const pty = await this.#drive(disk, vm.spawn("/bin/sh", ["-l"], { user: "root", pty: true, cols, rows, term: "xterm-256color" }));
+		const session = new Session(pty, p => this.#drive(disk, p), () => {
+			this.#sessions.delete(session);
+			this.#lastUse = Date.now();
+		}, () => this.#maybeFold());
+		this.#sessions.add(session);
+		return session;
+	}
+
+	async info(m: string) {
+		const disk = await this.#openDisk(m);
+		return { running: !!this.#guest, sessions: this.#sessions.size, boot: this.#boot, ...disk.info() };
+	}
+
+	async fold(m: string) {
+		const disk = await this.#openDisk(m);
+		return await disk.fold();
+	}
+
+	/** Forget cached pages; with `edge`, also stop using the edge cache's copies (next reads hit R2). */
+	async evict(m: string, edge = false) {
+		const disk = await this.#openDisk(m);
+		disk.evictCache();
+		if (edge) {
+			disk.cacheSalt = crypto.randomUUID().slice(0, 8);
+			this.ctx.storage.kv.put("cacheSalt", disk.cacheSalt);
+		}
+		return disk.info();
+	}
+
+	async setMode(m: string, mode: MissMode) {
+		if (!MODES.includes(mode)) throw new Error(`mode is one of ${MODES.join(", ")}`);
+		this.#machine(m);
+		this.ctx.storage.kv.put("missMode", mode);
+		if (this.#disk) this.#disk.missMode = mode;
+		return { mode, running: !!this.#guest, note: this.#guest ? "applies to misses from now on; prefill itself runs at the next boot" : undefined };
+	}
+
+	/** Stop the guest (no clean shutdown: /data is sync-mounted and ext4 journals). */
+	async stop(m: string) {
+		this.#machine(m);
+		for (const s of [...this.#sessions]) await s.close();
+		const guest = this.#guest;
+		this.#guest = undefined;
+		this.#boot = undefined;
+		if (!guest) return { stopped: false };
+		const vm = await guest.catch(() => null);
+		if (vm) {
+			await vm.stop();
+			await vm.exited.catch(() => {});
+		}
+		this.#disk?.detach();
+		this.#vm = undefined;
+		await this.ctx.storage.sync();
+		return { stopped: true };
+	}
+
+	/** Stop, fold everything, publish the head: the machine now lives entirely in R2. */
+	async checkpoint(m: string) {
+		await this.stop(m);
+		const disk = await this.#openDisk(m);
+		const fold = await disk.fold();
+		const head = fold?.head ?? await disk.publishHead();
+		return { fold: fold && { ...fold, head: undefined }, head };
+	}
+
+	/** Checkpoint, then drop every byte of local state. The next open rebuilds from R2. */
+	async reset(m: string) {
+		const c = await this.checkpoint(m);
+		this.#disk = undefined;
+		await this.ctx.storage.deleteAlarm();
+		await this.ctx.storage.deleteAll();
+		return { ...c, reset: true };
+	}
+
+	/** Only set while no guest runs (nothing schedules one now); kept for old alarms. */
+	async alarm() {
+		if (this.#guest) return;
+		this.#maybeFold();
+	}
+}
+
+/** A pty, read and written by the Worker that holds the browser's WebSocket. */
+export class Session extends RpcTarget {
+	#out: ReadableStreamDefaultReader<Uint8Array>;
+	#pending?: Promise<ReadableStreamReadResult<Uint8Array>>;
+	#closed = false;
+	constructor(private pty: Pty, private drive: <T>(p: Promise<T>) => Promise<T>, private release: () => void, private afterIO: () => void) {
+		super();
+		this.#out = pty.output.getReader();
+	}
+	/** The next output, or null at the end. While it waits, this request fetches for the guest. */
+	async read(): Promise<Uint8Array | null> {
+		const pending = (this.#pending ??= this.#out.read());
+		const r = await this.drive(pending);
+		this.#pending = undefined;
+		this.afterIO();
+		return r.done ? null : r.value;
+	}
+	async write(data: string) {
+		await this.drive(this.pty.write(data));
+	}
+	resize(cols: number, rows: number) {
+		this.pty.resize(cols, rows);
+	}
+	async close() {
+		if (this.#closed) return;
+		this.#closed = true;
+		this.release();
+		await this.pty.close().catch(() => {});
+	}
+}
