@@ -21,8 +21,16 @@ fold ────────> pages the overlay touched -> a new generation of 
 | `vm/layer/<machine>/g<gen>/part-NNNNNN` | fold generations: changed 64 KiB pages, packed, append-only |
 | `vm/machine/<machine>/head.json`, `map-g<gen>.bin` | the machine: base id, generations, page → (gen, slot) map |
 
-So the object is a cache. `reset` wipes it and the machine comes back from its head;
-`fork` writes a second head that points at the same generations, without copying any page.
+So the object is a cache. `reset` wipes it and the machine comes back from its head.
+
+**Fork** (the terminal's fork button, `POST /m/ID/fork`) copies a running machine's *disk*, not its
+memory. The original isn't stopped. The guest runs `sync`, then the overlay, page map and
+generations are read in one synchronous step, so the copy is one point in time: what a power cut
+at that instant would leave, which ext4's journal recovers from. The copy's unsaved pages become
+its own generation under `vm/layer/<fork>/`. Every other page is shared, and only the map is new.
+The fork boots its own kernel in its own object, so both machines run at once and diverge from
+there. In production a fork took 53 ms in the object (1.3 s for the request) and booted in about
+5 s in a new tab.
 
 ## Running
 

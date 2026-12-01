@@ -7,7 +7,7 @@
 //   GET  /m/ID/ws                 the terminal's WebSocket (a root shell on a pty)
 //   GET  /m/ID/info               disk state for the status bar
 //   POST /m/ID/save               fold the overlay into R2 now
-//   POST /m/ID/fork               checkpoint ID, make a new machine on the same R2 data: {id}
+//   POST /m/ID/fork               a new machine from ID's disk as of now; ID keeps running: {id}
 //
 // Admin (ADMIN_TOKEN: Authorization: Bearer, or ?token= for the browser), for bench.mjs:
 //   GET  /console?m=NAME&token=T  browser terminal for any machine name
@@ -76,10 +76,10 @@ export default {
 					}
 					case "fork": {
 						if (request.method !== "POST") throw new HttpError(405, "POST");
+						// A live fork: the original keeps running; the copy boots in its own object.
 						const to = newId();
-						await vm(id).checkpoint(id);
-						await forkHead(env.BUCKET, id, to);
-						return json({ id: to });
+						const r = await vm(id).fork(id, to);
+						return json({ id: to, ms: r.ms, running: r.running });
 					}
 				}
 			}

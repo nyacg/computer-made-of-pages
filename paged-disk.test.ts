@@ -205,3 +205,42 @@ test("a fold keeps a block rewritten while it uploads", async () => {
 	assert.equal(disk.info().ovlBlocks, 0);
 	await check(disk, ref, rand, "after second fold");
 });
+
+test("a live fork is one point in time and leaves the original alone", async () => {
+	const rand = rng(6);
+	const { bucket } = memBucket();
+	const { base, ref } = await makeBase(bucket, rand);
+	const storageA = sqliteStorage();
+	const a = await PagedDisk.open({ storage: storageA, bucket, machine: "live", base, missMode: "direct", ramPages: 8, pcachePages: 64 });
+	const write = async (r: Uint8Array, off: number, len: number) => {
+		const data = new Uint8Array(len);
+		for (let j = 0; j < len; j += 7) data[j] = Math.floor(rand() * 256);
+		r.set(data, off);
+		await io(a, "write", off, data, rand);
+	};
+	// some folded history, then unsaved writes (aligned and not, some over base pages)
+	for (let i = 0; i < 20; i++) await write(ref, Math.floor(rand() * (SIZE / BLOCK - 40)) * BLOCK, BLOCK * (1 + Math.floor(rand() * 30)));
+	await a.fold();
+	for (let i = 0; i < 20; i++) await write(ref, Math.floor(rand() * (SIZE - 100_000)), 1 + Math.floor(rand() * 90_000));
+	const unsaved = a.info().ovlBlocks;
+	assert.ok(unsaved > 0);
+	const atFork = ref.slice();
+	const forking = a.forkTo("child");
+	// a write issued right after the call, before anything was awaited, is not in the fork
+	const late = new Uint8Array(BLOCK).fill(0xab);
+	ref.set(late, 0);
+	a.write(0, [late]);
+	// the original keeps writing while the fork uploads
+	for (let i = 0; i < 10; i++) await write(ref, Math.floor(rand() * (SIZE / BLOCK - 40)) * BLOCK, BLOCK * 8);
+	await forking;
+	assert.equal(a.info().ovlBlocks >= unsaved, true, "the original was not folded");
+	const child = await PagedDisk.open({ storage: sqliteStorage(), bucket, machine: "child", base, missMode: "direct", ramPages: 8, pcachePages: 64 });
+	await check(child, atFork, rand, "child is the original at the fork");
+	const first = new Uint8Array(BLOCK);
+	await io(child, "read", 0, first, rand);
+	assert.ok(Buffer.from(first).equals(Buffer.from(atFork.subarray(0, BLOCK))), "the write after the call is not in the fork");
+	await check(a, ref, rand, "original kept its later writes");
+	const reopened = await PagedDisk.open({ storage: storageA, bucket, machine: "live", base, missMode: "direct" });
+	await check(reopened, ref, rand, "original reopened");
+	await assert.rejects(a.forkTo("child"), /already exists/);
+});

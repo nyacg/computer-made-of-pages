@@ -335,6 +335,20 @@ export class Vm extends DurableObject<Env> {
 		return { stopped: true };
 	}
 
+	/**
+	 * Fork without stopping: flush the guest's page cache, then snapshot the disk as of that
+	 * instant (PagedDisk.forkTo). The new machine boots from the snapshot in its own object;
+	 * this one keeps running. Processes and memory are not copied, only the disk.
+	 */
+	async fork(m: string, to: string) {
+		const disk = await this.#openDisk(m);
+		const guest = this.#guest && await this.#guest.catch(() => undefined);
+		if (guest) await this.#drive(disk, guest.exec("/bin/sync", [], { user: "root", timeout: 10_000, signal: AbortSignal.timeout(20_000) })).catch(e => console.log(`[fork] sync: ${e}`));
+		const t0 = Date.now();
+		const head = await disk.forkTo(to);
+		return { to, gen: head.gen, ms: Date.now() - t0, running: !!guest };
+	}
+
 	/** Stop, fold everything, publish the head: the machine now lives entirely in R2. */
 	async checkpoint(m: string) {
 		await this.stop(m);

@@ -33,7 +33,7 @@
   <span class="spacer"></span>
   <button id="copy" title="This URL is the only key to this machine">copy link</button>
   <button id="save" title="Fold this machine's recent writes into R2 now">save to R2</button>
-  <button id="fork" title="A new machine that starts as a copy of this one (no bytes copied)">fork</button>
+  <button id="fork" title="A copy of this machine&#39;s disk as of now, booting in a new tab. This machine keeps running.">fork ↗</button>
 </header>
 <div id="term"></div>
 <footer>
@@ -108,12 +108,23 @@ document.getElementById("save").onclick = async e => {
   } finally { e.target.disabled = false; poll(); }
 };
 document.getElementById("fork").onclick = async e => {
-  if (!confirm("Fork this machine? It stops here, saves to R2, and you land on a new machine that starts as an exact copy.")) return;
+  // Open the tab now, inside the click, so the browser does not block it; point it at the fork when it exists.
+  const tab = window.open("about:blank", "_blank");
+  if (tab) tab.document.write('<body style="background:#0d0f12;color:#d6d3c4;font:14px ui-monospace,monospace;padding:24px">▚ forking… copying a page map, not a disk.</body>');
   e.target.disabled = true;
+  const was = status.textContent;
   status.textContent = "forking…";
-  const r = await (await fetch(`/m/${id}/fork`, { method: "POST" })).json();
-  if (r.id) location.href = `/m/${r.id}`;
-  else { status.textContent = "fork failed: " + r.error; status.classList.add("bad"); e.target.disabled = false; }
+  try {
+    const r = await (await fetch(`/m/${id}/fork`, { method: "POST" })).json();
+    if (!r.id) throw new Error(r.error || "fork failed");
+    const url = `/m/${r.id}`;
+    if (tab) { tab.location.href = url; toast(`forked in ${r.ms} ms. the copy is booting in a new tab; this machine kept running.`); }
+    else { toast("forked. your browser blocked the new tab: the copy is at " + location.origin + url); }
+    status.textContent = was;
+  } catch (err) {
+    tab?.close();
+    status.textContent = "fork failed: " + err.message; status.classList.add("bad");
+  } finally { e.target.disabled = false; }
 };
 
 const mib = b => b >= 1048576 ? (b / 1048576).toFixed(1) + " MiB" : (b / 1024).toFixed(0) + " KiB";

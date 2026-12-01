@@ -241,11 +241,11 @@ export class PagedDisk implements BlockDevice {
 
 	// ---- locating pages ----
 
-	#loc(page: number): Loc | null {
-		const m = this.#map.get(page);
+	#loc(page: number, map = this.#map, gens = this.#gens): Loc | null {
+		const m = map.get(page);
 		if (m) {
 			if (m.slot < 0) return null;
-			const g = this.#gens.get(m.gen);
+			const g = gens.get(m.gen);
 			if (!g) throw new Error(`page ${page} maps to unknown gen ${m.gen}`);
 			const part = Math.floor(m.slot / PAGES_PER_PART);
 			return { obj: `${g.prefix}/part-${pad(part)}`, idx: m.slot % PAGES_PER_PART, objPages: Math.min(PAGES_PER_PART, g.pages - part * PAGES_PER_PART) };
@@ -621,17 +621,74 @@ export class PagedDisk implements BlockDevice {
 		return { gen, blocks: blocks.length, pages: pages.length, uploaded: slots, bytes, ms, head };
 	}
 
+	/**
+	 * Fork while running: a new machine whose disk is this one as of now. The overlay, map and
+	 * generations are read in one synchronous step, so the copy is a single point in time (the
+	 * guest writes on this same thread): what a power cut at that instant would leave, which
+	 * ext4's journal handles. The snapshot's dirty pages become the fork's own generation under
+	 * vm/layer/<to>/; every other page is shared. This machine is not stopped, folded or changed.
+	 */
+	forkTo(to: string): Promise<Head> {
+		// ---- the point in time: taken synchronously, at the call ----
+		const rows = this.#sql.exec<{ block: number; data: ArrayBuffer }>("SELECT block, data FROM ovl ORDER BY block").toArray()
+			.map(r => ({ block: r.block, data: u8(r.data).slice() }));
+		const map = new Map(this.#map), gens = new Map(this.#gens);
+		return this.#forkFrom(to, rows, map, gens);
+	}
+
+	async #forkFrom(to: string, rows: { block: number; data: Uint8Array }[], map: Map<number, { gen: number; slot: number }>, gens: Map<number, Gen>): Promise<Head> {
+		if (await readHead(this.#bucket, to)) throw new Error(`${to} already exists`);
+		// ---- the rest only reads immutable objects ----
+		const byPage = new Map<number, { block: number; data: Uint8Array }[]>();
+		for (const r of rows) {
+			const p = Math.floor(r.block / BLOCKS_PER_PAGE);
+			let list = byPage.get(p);
+			if (!list) byPage.set(p, (list = []));
+			list.push(r);
+		}
+		const need = new Map<string, Loc>();
+		for (const [p, list] of byPage) {
+			const l = list.length < BLOCKS_PER_PAGE ? this.#loc(p, map, gens) : null;
+			if (l) need.set(locKey(l), l);
+		}
+		await this.fetch([...need.values()]);
+		const gen = Math.max(0, ...gens.keys()) + 1;
+		const prefix = `vm/layer/${to}/g${gen}`;
+		let part = new Uint8Array(PART_BYTES), inPart = 0, slots = 0;
+		const uploads: Promise<unknown>[] = [];
+		const flush = () => {
+			if (!inPart) return;
+			uploads.push(this.#gate.run(() => this.#bucket.put(`${prefix}/part-${pad(Math.floor((slots - 1) / PAGES_PER_PART))}`, part.subarray(0, inPart * PAGE))));
+			part = new Uint8Array(PART_BYTES);
+			inPart = 0;
+		};
+		for (const p of [...byPage.keys()].sort((a, b) => a - b)) {
+			const page = new Uint8Array(PAGE), list = byPage.get(p)!;
+			if (list.length < BLOCKS_PER_PAGE) {
+				const l = this.#loc(p, map, gens);
+				if (l) {
+					let cur = this.#resident(locKey(l));
+					if (!cur) { await this.fetch([l]); cur = this.#resident(locKey(l))!; }
+					page.set(cur);
+				}
+			}
+			for (const r of list) page.set(r.data.length ? r.data : ZERO_BLOCK, (r.block % BLOCKS_PER_PAGE) * BLOCK);
+			if (isZero(page)) { map.set(p, { gen, slot: -1 }); continue; }
+			part.set(page, inPart * PAGE);
+			map.set(p, { gen, slot: slots++ });
+			if (++inPart === PAGES_PER_PART) flush();
+		}
+		flush();
+		await Promise.all(uploads);
+		gens.set(gen, { gen, prefix, pages: slots });
+		const head = await writeHead(this.#bucket, to, this.base.baseId, gen, gens, map);
+		this.#log(`[disk] ${this.machine}: forked to ${to}: ${rows.length} unsaved blocks -> ${slots} pages, ${map.size} mapped`);
+		return head;
+	}
+
 	/** Write the map and head to R2: from here the machine no longer needs this object. */
 	async publishHead(): Promise<Head> {
-		const gen = Math.max(0, ...this.#gens.keys());
-		const t = new Uint32Array(this.#map.size * 3);
-		let i = 0;
-		for (const [page, m] of this.#map) { t[i++] = page; t[i++] = m.gen; t[i++] = m.slot + 1; }
-		const mapKey = this.#map.size ? `vm/machine/${this.machine}/map-g${gen}.bin` : null;
-		if (mapKey) await this.#bucket.put(mapKey, new Uint8Array(t.buffer));
-		const head: Head = { version: 1, machine: this.machine, baseId: this.base.baseId, gen, gens: [...this.#gens.values()].sort((a, b) => a.gen - b.gen), mapKey };
-		await this.#bucket.put(headKey(this.machine), JSON.stringify(head));
-		return head;
+		return writeHead(this.#bucket, this.machine, this.base.baseId, Math.max(0, ...this.#gens.keys()), this.#gens, this.#map);
 	}
 
 	/** The guest stopped: drop reads it was waiting on (they hold views into its memory). */
@@ -678,6 +735,17 @@ export interface FoldResult { gen: number; blocks: number; pages: number; upload
 async function getBytes(bucket: Bucket, key: string): Promise<Uint8Array | null> {
 	const got = await bucket.get(key);
 	return got ? new Uint8Array(await got.arrayBuffer()) : null;
+}
+
+async function writeHead(bucket: Bucket, machine: string, baseId: string, gen: number, gens: Map<number, Gen>, map: Map<number, { gen: number; slot: number }>): Promise<Head> {
+	const t = new Uint32Array(map.size * 3);
+	let i = 0;
+	for (const [page, m] of map) { t[i++] = page; t[i++] = m.gen; t[i++] = m.slot + 1; }
+	const mapKey = map.size ? `vm/machine/${machine}/map-g${gen}.bin` : null;
+	if (mapKey) await bucket.put(mapKey, new Uint8Array(t.buffer));
+	const head: Head = { version: 1, machine, baseId, gen, gens: [...gens.values()].sort((a, b) => a.gen - b.gen), mapKey };
+	await bucket.put(headKey(machine), JSON.stringify(head));
+	return head;
 }
 
 export async function readHead(bucket: Bucket, machine: string): Promise<Head | null> {
