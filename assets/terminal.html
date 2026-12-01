@@ -8,6 +8,7 @@
 <style>
   :root { --bg: #0d0f12; --fg: #d6d3c4; --dim: #7c8088; --acc: #ffb454; --ok: #95e6cb; --bad: #f07178; }
   * { box-sizing: border-box; }
+  html { background: var(--bg); }
   body { margin: 0; background: var(--bg); color: var(--fg); font: 13px ui-monospace, "SF Mono", Menlo, monospace; height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
   header { padding: 8px 12px; display: flex; gap: 14px; align-items: center; border-bottom: 1px solid #22262d; flex-wrap: wrap; }
   header a.home { color: var(--acc); text-decoration: none; font-weight: 700; }
@@ -84,7 +85,9 @@ if (!pub) for (const b of ["save", "fork"]) document.getElementById(b).disabled 
 const status = document.getElementById("status");
 const toast = msg => { const t = document.getElementById("toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("on"), 2600); };
 const small = matchMedia("(max-width: 720px)").matches;
-const term = new Terminal({ fontSize: small ? 12 : 13, cursorBlink: true, theme: { background: "#0d0f12", foreground: "#d6d3c4", cursor: "#ffb454" } });
+// A saved font size (for presenting or recording) wins over the default.
+const savedFont = Number(localStorage.getItem("vmdisk.fontSize")) || 0;
+const term = new Terminal({ fontSize: savedFont || (small ? 12 : 13), cursorBlink: true, theme: { background: "#0d0f12", foreground: "#d6d3c4", cursor: "#ffb454" } });
 const fit = new FitAddon.FitAddon();
 term.loadAddon(fit);
 term.open(document.getElementById("term"));
