@@ -1,0 +1,209 @@
+{
+  "asof": "List prices as published on 2026-12-01.",
+  "tables": [
+    {
+      "title": "vs computerplease.dev (the project this one is built after)",
+      "note": "Same platform, same kernel (unkernel), same 64 MiB guest. The difference is where the disk lives.",
+      "head": [
+        "",
+        "computerplease.dev",
+        "a computer made of pages"
+      ],
+      "rows": [
+        {
+          "cells": [
+            "disk",
+            "128 MiB ext4 in the object's SQLite",
+            "4 GiB ext4 as 64 KiB pages in R2; the object's SQLite is only a cache"
+          ]
+        },
+        {
+          "cells": [
+            "the object is wiped",
+            "the machine is gone",
+            "it boots again from R2, byte for byte"
+          ]
+        },
+        {
+          "cells": [
+            "fork",
+            "no",
+            "yes: the page map is copied (8 bytes a page) and every page is shared"
+          ]
+        },
+        {
+          "cells": [
+            "lifetime",
+            "15 min idle, 1 h at most",
+            "the disk stays in R2; the guest sleeps when idle"
+          ]
+        },
+        {
+          "cells": [
+            "how you get in",
+            "ssh, with your key as your identity",
+            "a URL, with about 103 bits of obscurity"
+          ]
+        },
+        {
+          "cells": [
+            "network",
+            "HTTP and HTTPS out",
+            "HTTP and HTTPS out"
+          ]
+        },
+        {
+          "cells": [
+            "agent",
+            "Workers AI (DeepSeek) and Codex (bring a key)",
+            "Workers AI (DeepSeek), three tools"
+          ]
+        },
+        {
+          "cells": [
+            "polish",
+            "much more: SSH, Codex, TLS, admission",
+            "a spike"
+          ]
+        }
+      ],
+      "usCol": 2
+    },
+    {
+      "title": "what an hour of a small sandbox costs",
+      "note": "Wall-clock price of each provider's smallest common size, at list price. The Durable Object is billed for 128 MB while it is active and nothing while idle.",
+      "head": [
+        "provider",
+        "size",
+        "per hour"
+      ],
+      "rows": [
+        {
+          "cells": [
+            "this (one Durable Object)",
+            "64 MiB guest, interpreted aarch64",
+            "$0.0056"
+          ],
+          "us": true
+        },
+        {
+          "cells": [
+            "Cloudflare Containers (lite)",
+            "1/16 vCPU, 256 MiB, native",
+            "$0.0073"
+          ]
+        },
+        {
+          "cells": [
+            "Vercel Sandbox",
+            "1 vCPU, 2 GB",
+            "$0.055–0.17"
+          ]
+        },
+        {
+          "cells": [
+            "Daytona",
+            "1 vCPU, 1 GiB, 3 GiB disk",
+            "$0.067"
+          ]
+        },
+        {
+          "cells": [
+            "Modal Sandboxes",
+            "1 vCPU, 1 GiB",
+            "$0.095"
+          ]
+        },
+        {
+          "cells": [
+            "E2B",
+            "2 vCPU, 512 MiB (base template)",
+            "$0.109"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "three ways to use one",
+      "note": "This column uses list prices. On the $5 Workers Paid plan, all three fit inside the included usage, so their marginal cost is $0.",
+      "head": [
+        "scenario",
+        "this",
+        "Daytona (1 vCPU, 1 GiB)",
+        "E2B (2 vCPU, 512 MiB)"
+      ],
+      "rows": [
+        {
+          "cells": [
+            "one machine, active for 1 hour",
+            "$0.04",
+            "$0.07",
+            "$0.11"
+          ]
+        },
+        {
+          "cells": [
+            "one machine kept a month, 200 MB on disk, 1 h a day",
+            "$1.03",
+            "$2.00–2.31",
+            "$3.27 + paused storage (price not published)"
+          ]
+        },
+        {
+          "cells": [
+            "1,000 people, one 10-minute session each",
+            "$4.30",
+            "$11.15 (up to $27.80 if each idles into the 15-min auto-stop)",
+            "$18.15"
+          ]
+        }
+      ],
+      "usCol": 1
+    }
+  ],
+  "takeaways": [
+    "Per hour, a machine here costs about 12–19x less than the smallest E2B or Daytona sandbox, and a hibernating object costs nothing while idle.",
+    "Per unit of work it costs more, not less. The guest is interpreted and about 50x slower than a native vCPU, so a native vCPU-hour of work costs about $0.28 here, against $0.07–0.11 elsewhere. It wins on interactive, mostly idle sessions, not on builds.",
+    "Disk is where the R2 design pays off: $0.015 per GB-month in R2, against $0.20 in Durable Object SQLite.",
+    "The agent can cost more than the computer. At its cap of 30 prompts an hour, DeepSeek on Workers AI could reach about $0.75 an hour.",
+    "E2B and Daytona charge the same rates ($0.0504 per vCPU-hour, $0.0162 per GiB-hour). They differ in default size, idle handling and free credit."
+  ],
+  "sources": [
+    [
+      "Durable Objects",
+      "https://developers.cloudflare.com/durable-objects/platform/pricing/"
+    ],
+    [
+      "R2",
+      "https://developers.cloudflare.com/r2/pricing/"
+    ],
+    [
+      "Workers AI",
+      "https://developers.cloudflare.com/workers-ai/platform/pricing/"
+    ],
+    [
+      "Containers",
+      "https://developers.cloudflare.com/containers/pricing/"
+    ],
+    [
+      "E2B",
+      "https://e2b.dev/pricing"
+    ],
+    [
+      "Daytona",
+      "https://www.daytona.io/pricing"
+    ],
+    [
+      "Modal",
+      "https://modal.com/pricing"
+    ],
+    [
+      "Vercel Sandbox",
+      "https://vercel.com/docs/vercel-sandbox/pricing"
+    ],
+    [
+      "computerplease",
+      "https://github.com/southpolesteve/computerplease"
+    ]
+  ]
+}
