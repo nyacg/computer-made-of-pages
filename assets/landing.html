@@ -19,7 +19,8 @@
     --mono: "DM Mono", ui-monospace, "SF Mono", Menlo, monospace;
   }
   * { box-sizing: border-box; }
-  html, body { margin: 0; }
+  html, body { margin: 0; overflow-x: clip; }
+  #stage { overflow: hidden; }
   body { background: #0d0f12; }
   button { font: inherit; }
 
@@ -77,6 +78,20 @@
   .pg:hover small { color: #ffb454; }
   @keyframes itch { 0%, 88%, 100% { transform: rotate(9deg); } 90% { transform: rotate(3deg) translateY(-3px); } 93% { transform: rotate(14deg); } 96% { transform: rotate(7deg); } }
   @keyframes wiggle { 0%, 100% { transform: rotate(9deg) scale(1.06); } 50% { transform: rotate(-4deg) scale(1.12); } }
+  /* phones: tables become stacked cards, labelled from their headers */
+  @media (max-width: 720px) {
+    .np table, .np tbody, .np tr, .np td, #more table, #more tbody, #more tr, #more td { display: block; width: 100%; }
+    .np table tr:first-child, #more table tr:first-child { display: none; }
+    .np tr, #more tr { border-bottom: 1px solid var(--line, rgba(29,22,20,.15)); padding: 6px 0; }
+    #more tr { border-bottom: 2px solid rgba(29, 22, 20, .15); }
+    .np td, #more td { border: 0; padding: 2px 12px; }
+    .np td:first-child, #more td:first-child { font-weight: 600; padding-top: 6px; }
+    .np td[data-h]:not(:first-child)::before, #more td[data-h]:not(:first-child)::before { content: attr(data-h) ": "; opacity: .65; }
+    .pg small { left: auto; right: -4px; top: 100%; margin: 12px 0 0; transform: rotate(-6deg); }
+    .np .n-cta { font-size: 16px; padding: 12px 18px; }
+    .np .n-ctarow { gap: 18px 22px; margin-bottom: 30px; }
+    .sheet { transform: none !important; padding: 22px 18px; box-shadow: 7px 7px 0 var(--ink); }
+  }
   @media (max-width: 720px) { .np .n-tiers { grid-template-columns: repeat(2, 1fr); } .np .n-tricks { grid-template-columns: 1fr; } .np .n-spec { grid-template-columns: 120px 1fr; } .np h1 { font-size: 26px; } }
 
   /* ---------------- the melt ---------------- */
@@ -136,7 +151,7 @@
   #go:hover { background: var(--orange); transform: rotate(3deg) scale(1.06); }
   #go:active { transform: rotate(3deg) translate(4px, 4px); box-shadow: 2px 2px 0 var(--ink); }
 
-  #hud { position: fixed; left: 16px; bottom: 16px; z-index: 5; display: flex; gap: 8px; font: 500 12px var(--mono); }
+  #hud { position: fixed; left: 16px; bottom: 16px; z-index: 5; transition: opacity .3s; display: flex; gap: 8px; font: 500 12px var(--mono); }
   #hud button { background: var(--cream); color: var(--ink); border: 3px solid var(--ink); border-radius: 10px; padding: 6px 10px; cursor: pointer; box-shadow: 3px 3px 0 var(--ink); }
   #hud button:hover { background: var(--gold); }
   #toast { position: fixed; top: 16px; left: 50%; transform: translate(-50%, -140%); z-index: 6; background: var(--cream); color: var(--ink); border: 3px solid var(--ink); border-radius: 12px; padding: 8px 14px; font: 500 13px var(--mono); box-shadow: 4px 4px 0 var(--ink); transition: transform .35s cubic-bezier(.3, 1.6, .5, 1); max-width: 90vw; }
@@ -181,13 +196,13 @@
 
   @media (max-width: 760px) {
     .tiers { grid-template-columns: repeat(2, 1fr); } .sheet { padding: 22px; }
-    #title { white-space: normal; font-size: 10.4vw; line-height: .98; padding: 0 3vw; }
+    #title { white-space: normal; font-size: 9.6vw; line-height: .98; padding: 0 3vw; }
     #sub { top: calc(4.5vh + 25vw); padding: 0 8vw; font-size: 11px; overflow-wrap: anywhere; }
     #sun { top: 40vh; width: 34vmin; }
     #pc { width: 74vw; bottom: 22vh; }
     #go { right: auto; left: 50%; bottom: calc(-22vh + 58px); transform: translateX(-50%) rotate(-2deg); }
     #go:hover { transform: translateX(-50%) rotate(-2deg) scale(1.04); }
-    #hud { left: 50%; transform: translateX(-50%); bottom: 12px; } #hud button { padding: 4px 8px; font-size: 11px; } #esc { display: none; }
+    #hud { left: 50%; transform: translateX(-50%); bottom: 12px; } #hud button { padding: 4px 8px; font-size: 11px; white-space: nowrap; } #esc { display: none; }
     #scrollcue { display: none; }
   }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
@@ -795,6 +810,8 @@ addEventListener("scroll", () => {
   $("#scrim").style.opacity = (k * .55).toFixed(3);
   $("#stage").style.opacity = (1 - k * 1.2).toFixed(3);
   $("#stage").style.visibility = k > .85 ? "hidden" : "visible";
+  $("#hud").style.opacity = k > .6 ? "0" : "1";
+  $("#hud").style.pointerEvents = k > .6 ? "none" : "auto";
 }, { passive: true });
 document.addEventListener("visibilitychange", () => { if (document.hidden) stopWorld(); else if (awake && glok && !reduce) { running = true; last = 0; raf = requestAnimationFrame(frame); } });
 
@@ -821,19 +838,19 @@ fetch("/compare.json").then(r => r.ok ? r.json() : null).then(c => { if (c) { re
 function renderSimpleCompare(c) {
   let html = "";
   for (const t of c.tables) {
-    html += `<h3>${t.title}</h3><table><tr>${t.head.map(h => `<th>${h}</th>`).join("")}</tr>${t.rows.map(r => `<tr>${r.cells.map((x, i) => `<td${(r.us && i) || i === t.usCol ? ' class="us"' : ""}>${x}</td>`).join("")}</tr>`).join("")}</table>`;
+    html += `<h3>${t.title}</h3><table><tr>${t.head.map(h => `<th>${h}</th>`).join("")}</tr>${t.rows.map(r => `<tr>${r.cells.map((x, i) => `<td data-h="${t.head[i] ?? ""}"${(r.us && i) || i === t.usCol ? ' class="us"' : ""}>${x}</td>`).join("")}</tr>`).join("")}</table>`;
   }
   if (c.takeaways) html += `<p class="n-legend">${c.takeaways.slice(0, 2).join(" ")}</p>`;
   if (c.sources) html += `<p class="n-legend">Sources: ${c.sources.map(s => `<a href="${s[1]}">${s[0]}</a>`).join(" · ")}. ${c.asof ?? ""}</p>`;
   $("#ncompare").innerHTML = html;
 }
 function renderCompare(c) {
-  const row = (cells, us, col) => `<tr>${cells.map((x, i) => `<td${(us && i) || i === col ? ' class="us"' : ""}>${x}</td>`).join("")}</tr>`;
+  const row = (cells, us, col, head) => `<tr>${cells.map((x, i) => `<td data-h="${head[i] ?? ""}"${(us && i) || i === col ? ' class="us"' : ""}>${x}</td>`).join("")}</tr>`;
   let html = "";
   for (const t of c.tables) {
     html += `<h3 style="margin:18px 0 4px;font-size:15px">${t.title}</h3>`;
     if (t.note) html += `<p class="fine" style="margin:0 0 6px">${t.note}</p>`;
-    html += `<table><tr>${t.head.map(h => `<th>${h}</th>`).join("")}</tr>${t.rows.map(r => row(r.cells, r.us, t.usCol)).join("")}</table>`;
+    html += `<table><tr>${t.head.map(h => `<th>${h}</th>`).join("")}</tr>${t.rows.map(r => row(r.cells, r.us, t.usCol, t.head)).join("")}</table>`;
   }
   if (c.takeaways) html += `<ul style="margin:14px 0 0;padding-left:20px">${c.takeaways.map(x => `<li>${x}</li>`).join("")}</ul>`;
   if (c.sources) html += `<p class="fine" style="margin-top:12px">Sources: ${c.sources.map(s => `<a href="${s[1]}">${s[0]}</a>`).join(" · ")}. ${c.asof ?? ""}</p>`;
