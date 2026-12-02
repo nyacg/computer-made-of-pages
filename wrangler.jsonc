@@ -21,6 +21,9 @@
     "RAM_PAGES": "128",
     "PCACHE_PAGES": "4096",
     "GUEST_MIB": "64",
+    // New machines' disk: a 100 GiB ext4 (mke2fs, lazy init; 165 non-zero pages in R2). Existing
+    // machines keep the base they were made from.
+    "BASE_ID": "kwdata100g-44a3d5986d5f",
     // Spend limits for a public link (limits.ts). AI is counted in model calls: one `agent`
     // prompt makes up to 16, at roughly $0.0015 each on deepseek-v4.1-flash.
     "MACHINES_PER_IP_HOUR": "5",

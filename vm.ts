@@ -6,7 +6,7 @@ import "./wait-async";
 import { DurableObject, RpcTarget } from "cloudflare:workers";
 import { BaseDisk, createKernel, type KernelInstance, type Pty } from "unkernel/web";
 import kernelWasm from "unkernel/unkernel.wasm";
-import { ensureBase } from "./base";
+import { baseById, ensureBase } from "./base";
 import { GuestNet } from "./net";
 import { Agent } from "./agent";
 import { takeAiCall, type LimitEnv } from "./limits";
@@ -27,6 +27,7 @@ export interface Env extends LimitEnv {
 	RAM_PAGES?: string;
 	PCACHE_PAGES?: string;
 	GUEST_MIB?: string;
+	BASE_ID?: string;
 	AI: Ai;
 }
 
@@ -160,7 +161,13 @@ export class Vm extends DurableObject<Env> {
 		this.#machine(m);
 		if (this.#disk) return this.#disk;
 		this.#diskOpening ??= (async () => {
-			const base = await ensureBase(this.env.BUCKET, kernelWasm);
+			// A machine keeps the base it was made from (in its SQLite, or its head in R2; a fork
+			// inherits its parent's). New machines get BASE_ID (the 100 GiB image), else the kernel's template.
+			let bound: string | undefined;
+			try { bound = this.ctx.storage.sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = 'baseId'").toArray()[0]?.v; } catch {}
+			bound ??= (await readHead(this.env.BUCKET as unknown as Bucket, m))?.baseId;
+			bound ??= this.env.BASE_ID;
+			const base = bound ? await baseById(this.env.BUCKET as unknown as Bucket, bound) : await ensureBase(this.env.BUCKET, kernelWasm);
 			const mode = (this.ctx.storage.kv.get<string>("missMode") ?? this.env.MISS_MODE ?? "prefill") as MissMode;
 			const disk = await PagedDisk.open({
 				storage: this.ctx.storage as unknown as Storage, // SqlStorage, typed loosely in paged-disk.ts

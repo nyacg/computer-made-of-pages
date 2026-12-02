@@ -1,15 +1,15 @@
 # a computer made of pages
 
-**Try it: https://pagedb-vm-disk.do-pool-lab.workers.dev**
+**Try it: https://pagedb-vm-disk.do-pool-lab.workers.dev** · **a swarm: https://pagedb-vm-disk.do-pool-lab.workers.dev/swarm**
 
-A real Linux computer inside one Cloudflare Durable Object, whose 4 GiB disk is 64 KiB pages in R2.
+A real Linux computer inside one Cloudflare Durable Object, whose 100 GB disk is 64 KiB pages in R2.
 Fork it while it runs, wipe the object and it boots back byte for byte, half a cent an hour.
 Measurements and costs: [docs/results.md](docs/results.md).
 
 A machine per name. Each runs [unkernel](https://github.com/pithings/unkernel) (Linux compiled to
 wasm; aarch64 Alpine user space under its kwemu emulator) inside one Durable Object, the way
 [computerplease.dev](https://github.com/southpolesteve/computerplease) does. The difference is the
-data disk: computerplease keeps it in the object's SQLite (128 MiB). Here it is a 4 GiB ext4 whose
+data disk: computerplease keeps it in the object's SQLite (128 MiB). Here it is a 100 GB ext4 (a sparse image in R2: 165 non-zero pages, the rest holes) whose
 durable home is R2, served through the tiers of [pagedb](https://github.com/nyacg/pagedb), where this
 started as a spike (`spikes/vm-disk`, history kept):
 

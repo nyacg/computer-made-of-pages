@@ -61,7 +61,7 @@
   <button data-k="pipe">|</button><button data-k="tilde">~</button><button data-k="slash">/</button><button data-k="dash">-</button><button data-k="quote">"</button>
 </div>
 <footer>
-  <span class="wide">disk <b id="f-size">4 GiB</b></span>
+  <span class="wide">disk <b id="f-size">100 GB</b></span>
   <span>unsaved writes <b id="f-ovl">–</b></span>
   <span>pages in R2 <b id="f-pages">–</b></span>
   <span>saves <b id="f-gens">–</b></span>
@@ -92,7 +92,7 @@ const fit = new FitAddon.FitAddon();
 term.loadAddon(fit);
 term.open(document.getElementById("term"));
 fit.fit();
-term.write("\x1b[38;5;215m▚\x1b[0m booting a computer… its disk is 4 GiB of 64 KiB pages in R2\r\n");
+term.write("\x1b[38;5;215m▚\x1b[0m booting a computer… its disk is 100 GB of 64 KiB pages in R2\r\n");
 
 const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${wsPath}cols=${term.cols}&rows=${term.rows}`);
 ws.binaryType = "arraybuffer";

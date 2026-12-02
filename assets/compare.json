@@ -14,7 +14,7 @@
           "cells": [
             "disk",
             "128 MiB ext4 in the object's SQLite",
-            "4 GiB ext4 as 64 KiB pages in R2; the object's SQLite is only a cache"
+            "100 GB ext4 as 64 KiB pages in R2 (only written pages exist); the object's SQLite is only a cache"
           ]
         },
         {

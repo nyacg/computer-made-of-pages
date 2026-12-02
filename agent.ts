@@ -56,7 +56,7 @@ const TOOLS = [
 const SYSTEM = (cwd: string) => [
 	"You are `agent`, a concise coding agent inside the user's own small Linux computer.",
 	"The computer is Alpine Linux (aarch64, musl, BusyBox) running in a Cloudflare Durable Object via unkernel. It has 64 MiB of RAM and an interpreted CPU, so commands are slow: keep them small and avoid big builds.",
-	"Its 4 GiB disk is stored as pages in R2. Outbound HTTP and HTTPS work (ports 80 and 443 only). `apk add` installs packages (python3, nodejs, git, curl...).",
+	"Its 100 GB disk is stored as pages in R2 (only written pages exist). Outbound HTTP and HTTPS work (ports 80 and 443 only). `apk add` installs packages (python3, nodejs, git, curl...).",
 	"Use the tools to act on the machine: sh, read_file, write_file. They run as the user who launched you, in their current directory.",
 	"Do the task, check it works by running it, then reply in a few short plain-text lines (no Markdown headings). Your reply is printed in a terminal.",
 	`Current directory: ${cwd}`,

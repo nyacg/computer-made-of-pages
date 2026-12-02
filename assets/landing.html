@@ -254,7 +254,7 @@
 <div id="normal" class="np">
 <div class="n-main">
   <h1><span class="logo">▚</span> a computer made of pages</h1>
-  <p class="n-lede">A real Linux machine (aarch64 Alpine) running inside <b>one Cloudflare Durable Object</b>. Its 4 GiB disk is a pile of <b>64 KiB pages in R2</b>, and the object is only a cache in front of them.</p>
+  <p class="n-lede">A real Linux machine (aarch64 Alpine) running inside <b>one Cloudflare Durable Object</b>. Its 100 GB disk is a pile of <b>64 KiB pages in R2</b>, and the object is only a cache in front of them.</p>
   <div class="n-ctarow">
     <a class="n-cta" href="/new">▶ boot me a computer</a>
     <button id="page" class="pg" aria-label="A 64 KiB page. Please don't take it."><svg viewBox="0 0 54 54"><circle cx="19" cy="22" r="5" fill="#f6e3bd" stroke="#1d1614" stroke-width="2.5"/><circle cx="35" cy="22" r="5" fill="#f6e3bd" stroke="#1d1614" stroke-width="2.5"/><circle class="pp" cx="20" cy="23" r="2.2" fill="#1d1614"/><circle class="pp" cx="36" cy="23" r="2.2" fill="#1d1614"/><path d="M19 34 q8 7 16 0" fill="none" stroke="#1d1614" stroke-width="3" stroke-linecap="round"/><circle cx="13" cy="32" r="3" fill="#ee5a8f" opacity=".7"/><circle cx="41" cy="32" r="3" fill="#ee5a8f" opacity=".7"/></svg><small>don't take this page</small></button>
@@ -287,7 +287,7 @@
   <div class="n-spec">
     <div>cpu</div><div>aarch64, interpreted by kwemu (Zig → wasm) inside a JS isolate. Charmingly slow.</div>
     <div>ram</div><div>64 MiB</div>
-    <div>disk</div><div>4 GiB ext4, almost all holes. Holes are free.</div>
+    <div>disk</div><div>100 GB ext4, almost all holes: pages exist only once written, so the size is a number (100 GB is the demo's cap). Holes are free.</div>
     <div>os</div><div>Alpine Linux 3.24 on <a href="https://github.com/pithings/unkernel">unkernel</a> (Linux 7.3 compiled to wasm)</div>
     <div>network</div><div>outbound HTTP and HTTPS (ports 80 and 443). <code>apk add</code> works. It's a computer, not a botnet: nothing else gets out.</div>
     <div>agent</div><div>a coding agent on Workers AI, outside the VM. Type <code>agent "…"</code>.</div>
@@ -336,7 +336,7 @@
   <div id="scrim"></div>
   <div id="stage">
     <h1 id="title" class="hit" aria-label="a computer made of pages"></h1>
-    <div id="sub">a real linux computer · inside <b>one durable object</b> · its 4 GiB disk is <b>64 KiB pages in R2</b></div>
+    <div id="sub">a real linux computer · inside <b>one durable object</b> · its 100 GB disk is <b>64 KiB pages in R2</b></div>
 
     <svg id="sun" class="hit" viewBox="0 0 200 200" aria-label="the sun">
       <g class="rays">
@@ -377,7 +377,7 @@
     <section class="sheet" id="how">
       <span class="tag">how it works</span>
       <h2>where your bytes live</h2>
-      <p>Each machine is <b>one Cloudflare Durable Object</b> running <a href="https://github.com/pithings/unkernel">unkernel</a>: Linux compiled to WebAssembly, with an aarch64 emulator running Alpine. Its 4 GiB ext4 disk is a pile of 64 KiB pages in R2, and the object only caches them.</p>
+      <p>Each machine is <b>one Cloudflare Durable Object</b> running <a href="https://github.com/pithings/unkernel">unkernel</a>: Linux compiled to WebAssembly, with an aarch64 emulator running Alpine. Its 100 GB ext4 disk is a pile of 64 KiB pages in R2, and the object only caches them.</p>
       <div class="tiers" id="tiers">
         <div class="tier"><b>linux</b><span>asks for a 4 KiB block</span><div class="g"></div></div>
         <div class="tier"><b>ram</b><span>8 MiB of pages · µs</span><div class="g"></div></div>
@@ -435,7 +435,7 @@
         <tr><th>part</th><th>what it is</th></tr>
         <tr><td>cpu</td><td>aarch64, interpreted by kwemu (Zig compiled to wasm) inside a JS isolate. Charmingly slow: <code>sha256sum</code> manages about 3 MB/s.</td></tr>
         <tr><td>ram</td><td>64 MiB</td></tr>
-        <tr><td>disk</td><td>4 GiB ext4, almost all holes. Holes are free.</td></tr>
+        <tr><td>disk</td><td>100 GB ext4, almost all holes: pages exist only once written, so the size is just a number (capped at 100 GB for the demo).</td></tr>
         <tr><td>os</td><td>Alpine Linux 3.24 on unkernel (Linux 7.3 compiled to wasm)</td></tr>
         <tr><td>network</td><td>outbound HTTP and HTTPS only. It's a computer, not a botnet.</td></tr>
         <tr><td>agent</td><td><code>agent "…"</code>, on Workers AI, outside the VM</td></tr>
@@ -809,7 +809,7 @@ let typed = "", bootDone = false, ghostI = 0;
 const GHOSTS = ['agent "make a cowsay in python and run it"', "apk add python3 && python3", 'agent "write a haiku about R2 to haiku.txt"', "uname -a; df -h /data", "moo"];
 const BOOT = [
   ["k", "[    0.000000] "], ["", "Booting Linux on physical CPU 0x0 (wasm32)\n"],
-  ["k", "[    0.000000] "], ["", "kwblk: wdb: 4096 MiB (pages in R2)\n"],
+  ["k", "[    0.000000] "], ["", "kwblk: wdb: 102400 MiB (pages in R2)\n"],
   ["k", "[    0.031337] "], ["", "fetching 45 pages from R2 "], ["ok", "........ ok\n"],
   ["k", "[    0.041000] "], ["", "eth0: kwnet host network\n"],
   ["k", "[    0.120000] "], ["", "overlay: upper=data\n"],
@@ -984,7 +984,7 @@ function simplePage() {
   const lines = [
     ["k", "[    0.000000] "], ["", "Booting Linux on physical CPU 0x0 (wasm32, aarch64 userland)\n"],
     ["k", "[    0.000000] "], ["", "kwblk: wda: 3 MiB, ro (alpine.erofs)\n"],
-    ["k", "[    0.000000] "], ["", "kwblk: wdb: 4096 MiB (pagedb: base in R2, overlay in SQLite)\n"],
+    ["k", "[    0.000000] "], ["", "kwblk: wdb: 102400 MiB (pagedb: base in R2, overlay in SQLite)\n"],
     ["k", "[    0.028000] "], ["", "eth0: kwnet host network, MTU 1500\n"],
     ["k", "[    0.031337] "], ["", "fetching 45 pages from R2 "], ["ok", "........ ok\n"],
     ["k", "[    0.100000] "], ["", "EXT4-fs (wdb): mounted filesystem with ordered data mode\n"],

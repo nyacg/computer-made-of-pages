@@ -356,7 +356,12 @@ export class PagedDisk implements BlockDevice {
 					data.set(this.#block(block)!);
 					data.set(slice, start);
 				}
-				this.#sql.exec("INSERT OR REPLACE INTO ovl (block, seq, data) VALUES (?, ?, ?)", block, ++this.#seq, isZero(data) ? EMPTY : data);
+				const zero = isZero(data);
+				// Zeros over a block that already reads as zero (never written, its page a hole) cost
+				// nothing. A fresh 100 GiB ext4 zeroes its inode tables in the background; this keeps
+				// that free.
+				if (zero && !this.#dirty.has(block) && !this.#loc(Math.floor(block / BLOCKS_PER_PAGE))) return;
+				this.#sql.exec("INSERT OR REPLACE INTO ovl (block, seq, data) VALUES (?, ?, ?)", block, ++this.#seq, zero ? EMPTY : data);
 				this.#dirty.add(block);
 			});
 		});
@@ -470,8 +475,12 @@ export class PagedDisk implements BlockDevice {
 		this.stats.fetchMs += Date.now() - t0;
 		this.#storage.transactionSync(() => {
 			for (let i = 0; i < pages; i++) {
+				// Pages of zeros are never read (they're holes in the base's page list, or slot -1 in a
+				// map), so don't spend the cache on them: a 100 GiB base's parts are mostly zeros.
+				const page = bytes!.subarray(i * PAGE, (i + 1) * PAGE);
+				if (isZero(page)) continue;
 				// A copy: a view would pin the whole 1 MiB chunk in the RAM tier.
-				this.#cachePut(`${obj}#${first + i}`, bytes!.slice(i * PAGE, (i + 1) * PAGE));
+				this.#cachePut(`${obj}#${first + i}`, page.slice());
 			}
 		});
 		this.#evict();

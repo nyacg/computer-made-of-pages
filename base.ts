@@ -7,6 +7,20 @@ import { readBase, uploadBase, type BaseManifest, type Bucket } from "./paged-di
 
 let cached: BaseManifest | undefined;
 
+const byId = new Map<string, BaseManifest>();
+
+/** A base by id (a machine stays on the base it was made from), from its manifest in R2. */
+export async function baseById(bucket: Bucket, baseId: string): Promise<BaseManifest> {
+	let b = byId.get(baseId);
+	if (!b) {
+		const m = await readBase(bucket, baseId);
+		if (!m) throw new Error(`no base ${baseId} in R2`);
+		byId.set(baseId, (b = m));
+	}
+	return b;
+}
+
+/** The kernel's own 4 GiB template, uploaded on first use (the original base). */
 export async function ensureBase(bucket: Bucket, kernel: WebAssembly.Module): Promise<BaseManifest> {
 	if (cached) return cached;
 	const [section] = WebAssembly.Module.customSections(kernel, "unkernel.datadisk");

@@ -244,3 +244,21 @@ test("a live fork is one point in time and leaves the original alone", async () 
 	await check(reopened, ref, rand, "original reopened");
 	await assert.rejects(a.forkTo("child"), /already exists/);
 });
+
+test("zeros over a hole cost nothing; zeros over data are kept", async () => {
+	const rand = rng(7);
+	const { bucket } = memBucket();
+	const { base, ref } = await makeBase(bucket, rand);
+	const disk = await PagedDisk.open({ storage: sqliteStorage(), bucket, machine: "z", base, missMode: "direct" });
+	const holeOff = 10 * PART_BYTES; // part 10 has no data in the base
+	await io(disk, "write", holeOff, new Uint8Array(BLOCK * 64), rand);
+	assert.equal(disk.info().ovlBlocks, 0, "zeros over a hole wrote nothing");
+	await io(disk, "write", 0, new Uint8Array(BLOCK * 4), rand); // part 0 has data: zeros must stick
+	ref.fill(0, 0, BLOCK * 4);
+	assert.equal(disk.info().ovlBlocks, 4);
+	const one = new Uint8Array(BLOCK).fill(9); await io(disk, "write", holeOff, one, rand); ref.set(one, holeOff);
+	await io(disk, "write", holeOff, new Uint8Array(BLOCK), rand); ref.fill(0, holeOff, holeOff + BLOCK); // zeros over a written block
+	await check(disk, ref, rand, "after zero writes");
+	const back = new Uint8Array(BLOCK); await io(disk, "read", holeOff, back, rand);
+	assert.ok(back.every(b => b === 0), "a written block zeroed again reads as zeros");
+});
