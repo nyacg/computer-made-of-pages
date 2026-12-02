@@ -52,6 +52,7 @@
   <span class="spacer"></span>
   <button id="copy" title="This URL is the only key to this machine">⧉<span class="label"> copy link</span></button>
   <button id="save" title="Fold this machine's recent writes into R2 now">save<span class="label"> to R2</span></button>
+  <button id="web" title="This computer's port 8080 at a public URL (it doesn't reveal the machine's key)">web<span class="label"> ↗</span></button>
   <button id="fork" title="A copy of this machine&#39;s disk as of now, booting in a new tab. This machine keeps running.">fork ↗</button>
 </header>
 <div id="term"></div>
@@ -80,7 +81,7 @@ const token = q.get("token") || "";
 const wsPath = pub ? `/m/${id}/ws?` : `/ws?m=${encodeURIComponent(id)}&token=${encodeURIComponent(token)}&`;
 document.getElementById("id").textContent = pub ? id.slice(0, 6) + "…" : id;
 document.title = `${id.slice(0, 6)} · a computer made of pages`;
-if (!pub) for (const b of ["save", "fork"]) document.getElementById(b).disabled = true;
+if (!pub) for (const b of ["save", "fork", "web"]) document.getElementById(b).disabled = true;
 
 const status = document.getElementById("status");
 const toast = msg => { const t = document.getElementById("toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("on"), 2600); };
@@ -141,6 +142,16 @@ document.getElementById("save").onclick = async e => {
     const r = await (await fetch(`/m/${id}/save`, { method: "POST" })).json();
     toast(r.error ? "save failed: " + r.error : r.gen ? `saved: ${r.pages} pages (${(r.bytes / 1048576).toFixed(1)} MiB) to R2 as save #${r.gen}` : "nothing new to save");
   } finally { e.target.disabled = false; poll(); }
+};
+document.getElementById("web").onclick = async () => {
+  const tab = window.open("about:blank", "_blank");
+  try {
+    const r = await (await fetch(`/m/${id}/preview`, { method: "POST" })).json();
+    if (!r.url) throw new Error(r.error || "no preview");
+    if (tab) tab.location.href = r.url; else toast("your site: " + r.url);
+    navigator.clipboard?.writeText(r.url).catch(() => {});
+    toast("port 8080 is public at " + r.url.replace(/^https?:\/\//, "") + " (copied)");
+  } catch (err) { tab?.close(); toast("preview failed: " + err.message); }
 };
 document.getElementById("fork").onclick = async e => {
   // Open the tab now, inside the click, so the browser does not block it; point it at the fork when it exists.

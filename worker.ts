@@ -42,6 +42,18 @@ function machineParam(url: URL, name = "m"): string {
 	return m;
 }
 
+const previews = new Map<string, string>();
+async function previewTarget(env: Env, pid: string): Promise<string | null> {
+	let id = previews.get(pid);
+	if (!id) {
+		const o = await env.BUCKET.get(`vm/preview/${pid}`);
+		if (!o) return null;
+		id = await o.text();
+		previews.set(pid, id);
+	}
+	return id;
+}
+
 const clientIp = (r: Request) => r.headers.get("cf-connecting-ip") ?? "unknown";
 
 const page = (title: string, body: string, status: number) => new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>
@@ -83,7 +95,18 @@ export default {
 				const rest = new URLSearchParams(url.search); rest.delete("tpl");
 				return Response.redirect(new URL(`/m/${id}${rest.size ? "?" + rest : ""}`, url).toString(), 302);
 			}
-			const pub = url.pathname.match(/^\/m\/([^/]+)(?:\/(ws|info|save|fork))?$/);
+			// Preview: /p/PID/... is the site a machine serves on port 8080. PID maps to the machine in R2.
+			const pv = url.pathname.match(/^\/p\/([0-9a-f]{20})(\/.*)?$/);
+			if (pv) {
+				if (!pv[2]) return Response.redirect(new URL(`/p/${pv[1]}/${url.search}`, url).toString(), 301);
+				const id = await previewTarget(env, pv[1]);
+				if (!id) return notFound();
+				const body = request.method === "GET" || request.method === "HEAD" ? null : await request.arrayBuffer();
+				const r = await vm(id).proxy(id, pv[2] + url.search, request.method, [...request.headers].filter(([k]) => /^(accept|accept-language|content-type|cookie|user-agent)$/i.test(k)) as [string, string][], body);
+				const h = new Headers(r.headers); h.set("x-served-by", "a computer made of pages"); h.set("cache-control", "no-store");
+				return new Response(r.body, { status: r.status, headers: h });
+			}
+			const pub = url.pathname.match(/^\/m\/([^/]+)(?:\/(ws|info|save|fork|preview))?$/);
 			if (pub) {
 				const id = pub[1];
 				if (!PUBLIC_ID.test(id) || !(await vm(id).known(id))) return notFound();
@@ -93,6 +116,10 @@ export default {
 					case "info": {
 						const i = await vm(id).info(id);
 						return json({ running: i.running, sessions: i.sessions, boot: i.boot, sizeBytes: i.sizeBytes, ovlBytes: i.ovlBytes, mappedPages: i.mappedPages, gens: i.gens, pcachePages: i.pcachePages, pcacheLimit: i.pcacheLimit, missMode: i.missMode, r2Gets: i.stats.r2Gets, cacheHits: i.stats.cacheHits });
+					}
+					case "preview": {
+						const pid = await vm(id).previewId(id);
+						return json({ url: new URL(`/p/${pid}/`, url).toString() });
 					}
 					case "save": {
 						if (request.method !== "POST") throw new HttpError(405, "POST");

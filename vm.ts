@@ -341,6 +341,51 @@ export class Vm extends DurableObject<Env> {
 		return { mode, running: !!this.#guest, note: this.#guest ? "applies to misses from now on; prefill itself runs at the next boot" : undefined };
 	}
 
+	/**
+	 * HTTP to a server in the guest (port 8080 by convention), for preview URLs. If nothing is
+	 * listening and /root/serve.sh exists, it is started first, so a site comes back after the
+	 * machine has slept.
+	 */
+	async proxy(m: string, path: string, method: string, headers: [string, string][], body: ArrayBuffer | null): Promise<{ status: number; headers: [string, string][]; body: ArrayBuffer }> {
+		const { vm, disk } = await this.#ensure(m);
+		const ask = async () => {
+			const r = await this.#drive(disk, vm.fetch(`http://127.0.0.1:8080${path}`, { method, headers, body: body && method !== "GET" && method !== "HEAD" ? body : undefined }));
+			const buf = await this.#drive(disk, r.arrayBuffer());
+			return { status: r.status, headers: [...r.headers].filter(([k]) => !/^(connection|keep-alive|transfer-encoding)$/i.test(k)) as [string, string][], body: buf };
+		};
+		try {
+			return await ask();
+		} catch (first) {
+			const has = await this.#drive(disk, vm.exec("/bin/sh", ["-c", "test -f /root/serve.sh && (cd /root && setsid sh serve.sh </dev/null >/tmp/serve.log 2>&1 &) && echo started"], { user: "root", timeout: 10_000 }));
+			if (!has.stdout.includes("started")) {
+				const msg = "Nothing is serving on port 8080 in this computer. Start a server there (for example: cd ~/site/public && python3 -m http.server 8080), or put a start command in /root/serve.sh.";
+				return { status: 502, headers: [["content-type", "text/plain; charset=utf-8"]], body: new TextEncoder().encode(msg).buffer as ArrayBuffer };
+			}
+			// The guest only runs while a request drives it: wait by driving, or the server never starts.
+			for (let i = 0; i < 40; i++) {
+				await this.#drive(disk, new Promise(r => setTimeout(r, 500)));
+				try { return await ask(); } catch {}
+			}
+			throw first;
+		} finally {
+			this.#lastUse = Date.now();
+		}
+	}
+
+	/** The public preview id for this machine: derived with a secret, so it doesn't reveal the machine's key. */
+	async previewId(m: string): Promise<string> {
+		this.#machine(m);
+		const kv = this.ctx.storage.kv;
+		let pid = kv.get<string>("previewId");
+		if (!pid) {
+			const h = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`preview:${m}:${this.env.ADMIN_TOKEN ?? ""}`)));
+			pid = [...h.subarray(0, 10)].map(b => b.toString(16).padStart(2, "0")).join("");
+			await this.env.BUCKET.put(`vm/preview/${pid}`, m);
+			kv.put("previewId", pid);
+		}
+		return pid;
+	}
+
 	/** Stop the guest (no clean shutdown: /data is sync-mounted and ext4 journals). */
 	async stop(m: string) {
 		this.#machine(m);
