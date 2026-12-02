@@ -11,6 +11,7 @@ import { DurableObject } from "cloudflare:workers";
 import { forkHead } from "./paged-disk";
 import { takeAiCall } from "./limits";
 import { MODEL } from "./agent";
+import { parseSite } from "./site-parse";
 import type { Env, Vm } from "./vm";
 
 const DIRECTIONS = [
@@ -58,10 +59,17 @@ const TOOL_SCORES = {
 	},
 };
 
-const SITE_SYSTEM = `You design one-page websites as two small files. Reply with exactly two fenced code blocks and nothing else: first \`\`\`markdown (content.md), then \`\`\`css (theme.css).
-The build turns content.md into HTML: <main> holds one <section class="sN"> per block separated by a line "---" (s0 is the hero).
-Inside: h1-h3, p, ul/li, blockquote, a, code, strong, em. No images, no JavaScript: use CSS (gradients, shapes, borders, emoji in text) for visuals.
-Make it distinctive and polished for the given direction. Keep content.md under 1800 characters and theme.css under 3500 characters. Write real, specific copy for the brief.`;
+// Tested against the model (see the commit): fenced blocks often lost the CSS block, and XML-ish
+// tags got their closing tag swallowed by the model's own tool-call syntax. Plain divider lines
+// with no closing marker, CSS first, parsed loosely: 16/16 in testing.
+const SITE_SYSTEM = `You design one-page websites as two small files: theme.css and content.md.
+
+Reply as plain text in exactly this shape: a line "=== theme.css ===", the CSS, then a line "=== content.md ===", the markdown. Nothing before the first line, nothing after the markdown. No code fences, no XML tags, no tool calls. Both files are required, CSS first.
+
+How the build works: content.md becomes HTML <body><main> with one <section class="s0">, <section class="s1">, ... per block, where a line containing only --- starts a new block. s0 is the hero. Inside sections: h1-h3, p, ul/li, blockquote, a, code, strong, em (markdown syntax, not HTML). No images and no JavaScript: make visuals with CSS (gradients, shapes, borders, pseudo-elements) and emoji in text.
+
+Make it distinctive and polished for the design direction, with real, specific copy for the brief. Keep theme.css under 3500 characters and content.md under 1800 characters. Decide quickly and write.`;
+
 
 const newId = (n = 20) => [...crypto.getRandomValues(new Uint8Array(n))].map(b => "abcdefghijklmnopqrstuvwxyz0123456789"[b % 36]).join("");
 const b64 = (s: string) => { const bytes = new TextEncoder().encode(s); let bin = ""; for (const b of bytes) bin += String.fromCharCode(b); return btoa(bin); };
@@ -109,7 +117,7 @@ export class Swarm extends DurableObject<Env> {
 			if (spent) throw new Error(spent);
 			this.#s!.aiCalls++;
 			try {
-				const r = await this.env.AI.run(MODEL as Parameters<Ai["run"]>[0], { messages: [...messages, ...(attempt > 1 ? [{ role: "user", content: `Use the ${toolName} tool.` }] : [])], tools: [tool], max_tokens: 4096 } as never) as { choices?: { message: { tool_calls?: { function: { name: string; arguments: string } }[]; content?: string } }[] };
+				const r = await this.env.AI.run(MODEL as Parameters<Ai["run"]>[0], { messages: [...messages, ...(attempt > 1 ? [{ role: "user", content: `Use the ${toolName} tool.` }] : [])], tools: [tool], max_tokens: 8000 } as never) as { choices?: { message: { tool_calls?: { function: { name: string; arguments: string } }[]; content?: string } }[] };
 				const call = r.choices?.[0]?.message?.tool_calls?.find(c => c.function.name === toolName);
 				if (call) return JSON.parse(call.function.arguments);
 				last = `no ${toolName} call`;
@@ -125,20 +133,19 @@ export class Swarm extends DurableObject<Env> {
 	/** Ask for the two files as fenced blocks (more reliable than long strings in tool arguments). */
 	async #files(messages: { role: string; content: string }[]): Promise<{ md: string; css: string }> {
 		let last = "";
-		for (let attempt = 1; attempt <= 3; attempt++) {
+		for (let attempt = 1; attempt <= 4; attempt++) {
 			const spent = await takeAiCall(this.env);
 			if (spent) throw new Error(spent);
 			this.#s!.aiCalls++;
 			try {
-				const r = await this.env.AI.run(MODEL as Parameters<Ai["run"]>[0], { messages, max_tokens: 8000 } as never) as { choices?: { message: { content?: string } }[] };
-				const text = r.choices?.[0]?.message?.content ?? "";
-				// Prefer labelled blocks; otherwise take the first two blocks, telling CSS by its braces.
-				const blocks = [...text.matchAll(/```([a-z]*)[^\n]*\n([\s\S]*?)(?:```|$)/gi)].map(m => ({ lang: m[1].toLowerCase(), body: m[2] }));
-				const isCss = (b: { lang: string; body: string }) => b.lang === "css" || (/\{[^}]*:[^}]*\}/.test(b.body) && !/^#\s/m.test(b.body));
-				const css = (blocks.find(b => b.lang === "css") ?? blocks.find(isCss))?.body;
-				const md = (blocks.find(b => b.lang === "markdown" || b.lang === "md") ?? blocks.find(b => !isCss(b)))?.body;
-				if (md && css) return { md: md.trim(), css: css.trim() };
-				last = "the reply didn't have a markdown block and a css block";
+				// It's a reasoning model: at default effort its thinking can use the whole budget and
+				// leave no reply. Low effort keeps most replies to 2-5k tokens.
+				const r = await this.env.AI.run(MODEL as Parameters<Ai["run"]>[0], { messages, max_tokens: 8000, reasoning_effort: "low" } as never) as { choices?: { finish_reason?: string; message: { content?: string } }[] };
+				const choice = r.choices?.[0];
+				const { md, css } = parseSite(choice?.message?.content ?? "");
+				// A reply cut off at the limit can still parse, with half a file: don't build it.
+				if (md && css && choice?.finish_reason !== "length") return { md, css };
+				last = choice?.finish_reason === "length" ? "the reply ran out of tokens" : "the reply didn't contain both files";
 			} catch (e) {
 				last = String((e as Error)?.message ?? e);
 				await new Promise(r => setTimeout(r, 1500 * attempt));

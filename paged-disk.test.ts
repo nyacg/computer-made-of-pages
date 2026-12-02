@@ -262,3 +262,11 @@ test("zeros over a hole cost nothing; zeros over data are kept", async () => {
 	const back = new Uint8Array(BLOCK); await io(disk, "read", holeOff, back, rand);
 	assert.ok(back.every(b => b === 0), "a written block zeroed again reads as zeros");
 });
+
+test("swarm replies parse: dividers in either order, stray fences and tool-call tags dropped", async () => {
+	const { parseSite } = await import("./site-parse.ts");
+	const a = parseSite("=== theme.css ===\n```css\nbody{color:red}\n```\n</｜DSML｜ parameter>\n=== content.md ===\n# Hi\n\nthere\n");
+	assert.deepEqual(a, { css: "body{color:red}", md: "# Hi\n\nthere" });
+	assert.deepEqual(parseSite("=== content.md ===\n# md first\n=== theme.css ===\nb{x:y}"), { md: "# md first", css: "b{x:y}" });
+	assert.deepEqual(parseSite("```markdown\n# only markdown\n```"), {});
+});
