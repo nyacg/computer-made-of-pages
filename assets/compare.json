@@ -28,7 +28,7 @@
           "cells": [
             "fork",
             "no",
-            "yes: the page map is copied (8 bytes a page) and every page is shared"
+            "yes, while it runs: copy-on-write, every page shared, only the map is new (12 bytes per changed page)"
           ]
         },
         {

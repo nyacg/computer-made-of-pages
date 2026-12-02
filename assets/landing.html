@@ -70,6 +70,26 @@
   .np td.us { color: var(--acc); background: transparent; font-weight: 400; }
   .np h3 { font-size: 13px; color: var(--fg); margin: 18px 0 4px; font-weight: 500; }
   .np .n-foot { margin-top: 56px; color: var(--dim); font-size: 13px; border-top: 1px solid var(--line); padding-top: 16px; }
+  /* fork diagram: two machines' pages; grey = shared in R2, colour = only that machine's */
+  .fk { display: grid; grid-template-columns: 1fr auto 1fr; gap: 14px; align-items: center; margin: 16px 0 6px; }
+  .fk-m { transition: opacity .5s; } .fk-m.off { opacity: .25; }
+  .fk-m > b { display: block; font-size: 12px; margin-bottom: 6px; font-weight: 600; }
+  .fk-g { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; }
+  .fk-g i { aspect-ratio: 1; border-radius: 3px; background: var(--fk-shared); transition: background .45s, transform .3s; }
+  .fk-g i.a { background: var(--fk-a); } .fk-g i.b { background: var(--fk-b); }
+  .fk-g i.u { outline: 2px dashed var(--fk-a); outline-offset: -2px; background: transparent; }
+  .fk-g i.pop { transform: scale(1.25); }
+  .fk-mid { font-size: 12px; text-align: center; padding: 6px 10px; border-radius: 999px; border: 1px solid var(--fk-line); transition: all .3s; white-space: nowrap; }
+  .fk-mid.go { background: var(--fk-a); color: #1d1614; border-color: var(--fk-a); transform: scale(1.12); }
+  .fk-cap { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; margin-top: 8px; opacity: .85; }
+  .fk-cap span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; background: var(--c); }
+  .fk-list { margin: 10px 0 0; padding-left: 18px; } .fk-list li { margin: 6px 0; } .fk-list b { font-weight: 600; }
+  .np .fk, .np .fk-cap { --fk-shared: #2a2f37; --fk-a: #ffb454; --fk-b: #73d0ff; --fk-line: #2f343c; }
+  .np .fk-list li { color: var(--dim); } .np .fk-list b { color: var(--fg); }
+  #more .fk, #more .fk-cap { --fk-shared: #dcc9a3; --fk-a: var(--orange); --fk-b: var(--teal); --fk-line: var(--ink); }
+  #more .fk-g i { border: 1.5px solid rgba(29, 22, 20, .35); }
+  @media (max-width: 560px) { .fk { grid-template-columns: 1fr; } .fk-mid { justify-self: center; } }
+
   /* cost bars: logo + name, a bar (ours highlighted), the price in its own column */
   .bars { display: grid; gap: 10px; margin: 10px 0 6px; }
   .bar-row { display: grid; grid-template-columns: minmax(150px, 230px) 1fr 96px; align-items: center; gap: 12px; }
@@ -253,6 +273,16 @@
   </div>
   <div class="n-legend">Reads fall through left to right and fill every tier on the way back. Writes land in SQLite first; "save" folds them into a new layer of pages in R2. Wipe the object and the machine boots again from R2, byte for byte.</div>
 
+  <h2>fork it while it runs</h2>
+  <p class="n-legend" style="margin-top:0">Press <b>fork ↗</b> in a machine's terminal and a second machine boots in a new tab from the first one's disk, exactly as it was at that instant. The first one keeps running.</p>
+  <div class="fk" data-fork-demo></div>
+  <ul class="fk-list">
+    <li><b>Nothing is copied but the map.</b> Every page in R2 is immutable, so both machines' maps point at the same pages. A map costs 12 bytes for each page that differs from the base image; a new fork's is a few KB.</li>
+    <li><b>Writes are copy-on-write.</b> Each machine writes 4 KiB blocks into its own SQLite, and saving turns them into new 64 KiB pages under its own name in R2. Shared pages never change, so neither machine sees the other's writes.</li>
+    <li><b>One instant, no pause.</b> The guest writes on the same JavaScript thread as the host, so the disk is read in one synchronous step: exactly what a power cut at that moment would leave, which ext4's journal handles. In production a fork took 53 ms.</li>
+    <li><b>Disk, not memory.</b> The fork boots its own kernel. Running programs aren't copied, and the two machines diverge from there.</li>
+  </ul>
+
   <h2>spec sheet</h2>
   <div class="n-spec">
     <div>cpu</div><div>aarch64, interpreted by kwemu (Zig → wasm) inside a JS isolate. Charmingly slow.</div>
@@ -355,8 +385,21 @@
         <div class="tier"><b>edge cache</b><span>this city · ~10 ms</span><div class="g"></div></div>
         <div class="tier"><b>r2</b><span>the real disk · ~100 ms</span><div class="g"></div></div>
       </div>
-      <p>Reads fall through left to right and fill every tier on the way back. Writes land in the object's SQLite. Once 4 MiB pile up, they are <b>folded</b> into a new generation of pages in R2 and the machine's head is republished. Wipe the object and the machine boots again from R2, byte for byte. A <b>fork</b> copies the page map (8 bytes a page) and shares every page.</p>
+      <p>Reads fall through left to right and fill every tier on the way back. Writes land in the object's SQLite. Once 4 MiB pile up, they are <b>folded</b> into a new generation of pages in R2 and the machine's head is republished. Wipe the object and the machine boots again from R2, byte for byte. A <b>fork</b> copies only the page map and shares every page (below).</p>
       <p class="fine">Measured in production: a 16 MiB cold read takes 2.1–2.3 s from R2, about 0.5 s from the edge cache and 0.2 s from SQLite. New machines boot in about 4 s. A wiped object comes back from R2 with identical sha256 sums.</p>
+    </section>
+
+    <section class="sheet" id="fork">
+      <span class="tag">fork</span>
+      <h2>fork it while it runs</h2>
+      <p>Press <b>fork ↗</b> in a machine's terminal and a second machine boots in a new tab from the first one's disk, exactly as it was at that instant. The first one keeps running.</p>
+      <div class="fk" data-fork-demo></div>
+      <ul class="fk-list">
+        <li><b>Nothing is copied but the map.</b> Pages in R2 are immutable, so both maps point at the same pages. 12 bytes for each page that differs from the base; a new fork's map is a few KB.</li>
+        <li><b>Copy-on-write.</b> Each machine writes 4 KiB blocks into its own SQLite, and saving turns them into new 64 KiB pages under its own name. Shared pages never change.</li>
+        <li><b>One instant, no pause.</b> The guest writes on the host's own thread, so the disk is read in one synchronous step: a power cut at that moment, which ext4's journal handles. 53 ms in production.</li>
+        <li><b>Disk, not memory.</b> The fork boots its own kernel and the two diverge from there.</li>
+      </ul>
     </section>
 
     <section class="sheet" id="ask">
@@ -892,6 +935,49 @@ function renderCompare(c) {
   if (c.sources) html += `<p class="fine" style="margin-top:12px">Sources: ${c.sources.map(s => `<a href="${s[1]}">${s[0]}</a>`).join(" · ")}. ${c.asof ?? ""}</p>`;
   $("#compare").innerHTML = html;
 }
+
+/* ===================== the fork diagram ===================== */
+// A loop: A alone -> fork (A's saved pages become shared; its unsaved ones become B's first
+// layer) -> both write, each turning only its own pages its colour -> reset.
+function forkDemo(root) {
+  const N = 32;
+  root.innerHTML = `<div class="fk-m"><b>machine A</b><div class="fk-g"></div></div><div class="fk-mid">fork ↗</div><div class="fk-m off"><b>machine B</b><div class="fk-g"></div></div>`;
+  const cap = document.createElement("div"); cap.className = "fk-cap";
+  root.after(cap);
+  const [ga, gb] = root.querySelectorAll(".fk-g"), mid = root.querySelector(".fk-mid"), mb = root.querySelectorAll(".fk-m")[1];
+  const A = [], B = [];
+  for (let i = 0; i < N; i++) { A.push(ga.appendChild(document.createElement("i"))); B.push(gb.appendChild(document.createElement("i"))); }
+  let a, b, forked, t = 0;
+  const pick = n => [...Array(N).keys()].sort(() => Math.random() - .5).slice(0, n);
+  const draw = () => {
+    A.forEach((el, i) => el.className = a[i] || ""); B.forEach((el, i) => el.className = forked ? (b[i] || "") : "");
+    const shared = forked ? a.filter((x, i) => !x && !b[i]).length : N - a.filter(Boolean).length;
+    cap.innerHTML = `<span style="--c:var(--fk-shared)">shared pages: ${shared}</span><span style="--c:var(--fk-a)">only A's: ${a.filter(Boolean).length}</span>` + (forked ? `<span style="--c:var(--fk-b)">only B's: ${b.filter(Boolean).length}</span><span>disk copied: 0 bytes · fork: 53 ms</span>` : `<span>dashed: written, not yet saved to R2</span>`);
+  };
+  const reset = () => {
+    a = Array(N).fill(""); b = Array(N).fill(""); forked = false; mb.classList.add("off"); mid.classList.remove("go");
+    const [s1, s2] = [pick(9), pick(3)];
+    s1.slice(0, 6).forEach(i => a[i] = "a"); s2.forEach(i => { if (!a[i]) a[i] = "a u"; });
+    draw();
+  };
+  const fork = () => {
+    mid.classList.add("go"); setTimeout(() => mid.classList.remove("go"), 700);
+    // saved pages are R2 objects: both maps now point at them. Unsaved ones become B's first layer.
+    a = a.map(x => (x === "a u" ? "a" : "")); b = a.map(x => (x ? "b" : ""));
+    forked = true; mb.classList.remove("off"); draw();
+  };
+  const write = () => {
+    const toA = Math.random() < .5, i = Math.floor(Math.random() * N), arr = toA ? a : b, els = toA ? A : B;
+    arr[i] = toA ? "a" : "b"; draw(); els[i].classList.add("pop"); setTimeout(() => els[i].classList.remove("pop"), 300);
+  };
+  reset();
+  if (reduce) { fork(); for (let k = 0; k < 10; k++) write(); return; }
+  setInterval(() => {
+    t = (t + 1) % 30;
+    if (t === 0) reset(); else if (t === 5) fork(); else if (t > 6 && t < 27) write();
+  }, 450);
+}
+document.querySelectorAll("[data-fork-demo]").forEach(forkDemo);
 
 /* ===================== the simple page: boot log and tiers ===================== */
 function simplePage() {
