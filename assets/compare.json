@@ -136,7 +136,7 @@
         }
       ],
       "chart": {
-        "max": 0.17,
+        "max": 0.109,
         "unit": "per hour"
       }
     },

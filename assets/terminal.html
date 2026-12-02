@@ -68,6 +68,7 @@
   <span>saves <b id="f-gens">–</b></span>
   <span class="wide">cached here <b id="f-cache">–</b></span>
   <span>R2 fetches <b id="f-r2">–</b></span>
+  <span id="f-cron-w" style="display:none">cron <b id="f-cron">–</b></span>
 </footer>
 <div id="toast"></div>
 <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js"></script>
@@ -183,6 +184,9 @@ async function poll() {
     document.getElementById("f-gens").textContent = i.gens;
     document.getElementById("f-cache").textContent = `${mib(i.pcachePages * 65536)}`;
     document.getElementById("f-r2").textContent = i.r2Gets ?? i.stats?.r2Gets ?? 0;
+    const c = i.cron, nx = c?.next?.at ?? c?.next;
+    document.getElementById("f-cron-w").style.display = c?.jobs?.length ? "" : "none";
+    if (c?.jobs?.length) document.getElementById("f-cron").textContent = `${c.jobs.length} job${c.jobs.length > 1 ? "s" : ""}` + (c.paused ? `, paused after ${c.max} runs with no one here (resumes now you're back)` : nx ? `, next ${new Date(nx).toISOString().slice(11, 16)} UTC` : "");
   } catch {}
 }
 poll();

@@ -101,12 +101,15 @@
   .bar-track { position: relative; height: 18px; }
   .bar-track i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 0 4px 4px 0; background: #3a3f48; min-width: 3px; }
   .bar-track em { position: absolute; top: 5px; bottom: 5px; border-radius: 0 4px 4px 0; background: #3a3f48; opacity: .5; }
+  .bar-track em.over { top: 0; bottom: 0; background: transparent; opacity: 1; border: 2px dashed #5a616c; border-left: 0; border-right: 0; border-radius: 0;
+    -webkit-mask-image: linear-gradient(90deg, #000 85%, transparent); mask-image: linear-gradient(90deg, #000 85%, transparent); }
+  .bar-track { overflow: visible; }
   .bar-row.us .bar-track i { background: #d9761a; }
   .bar-val { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
   .bar-row.us .bar-val, .bar-row.us .bar-lab b { font-weight: 700; }
   .bars + details { font-size: 12px; margin-top: 6px; } .bars + details summary { cursor: pointer; opacity: .7; }
   .np .bars { color: var(--fg); } .np .bar-row.us .bar-val { color: var(--acc); }
-  #more .bar-track i { background: #c9b48e; } #more .bar-track em { background: #c9b48e; } #more .bar-row.us .bar-track i { background: var(--red); }
+  #more .bar-track i { background: #c9b48e; } #more .bar-track em { background: #c9b48e; } #more .bar-track em.over { background: transparent; border-color: #8a7a5c; } #more .bar-row.us .bar-track i { background: var(--red); }
   #more .bar-lab img, #more .bar-lab .mark { border: 2px solid var(--ink); }
   @media (max-width: 560px) {
     .bar-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "lab val" "track track"; gap: 4px 10px; }
@@ -317,6 +320,7 @@
     <div class="n-trick"><b>save to R2</b><p>Writes go to the object's SQLite first. Save folds them into R2 as a new generation of pages.</p></div>
     <div class="n-trick"><b>fork</b><p>A copy of the machine's disk, taken while it runs, that boots in a new tab. Zero bytes copied: it shares every page and gets its own map. Both keep running.</p></div>
     <div class="n-trick"><b>serve a website</b><p>Run a server on port 8080 and press <b>web ↗</b>: it gets a public URL that doesn't reveal the machine's key. <code>/new?tpl=python</code> starts with Python installed.</p></div>
+    <div class="n-trick"><b>cron that sleeps</b><p><code>crontab -e</code> works. The machine sleeps between jobs; an alarm wakes it on time, runs the job, and puts it back. It pauses after 20 runs nobody looked at, and resumes when you come back.</p></div>
     <div class="n-trick"><b>immortal-ish</b><p>The machine is its pages in R2. The object can be wiped, evicted or moved, and the machine comes back.</p></div>
   </div>
   <p class="n-try">Things to type: <code>agent "…"</code> <code>apk add python3</code> <code>wget -qO- https://example.com</code> <code>df -h /data</code> <code>dd if=/dev/urandom of=big bs=1M count=8</code> <code>vi hello.txt</code> <code>top</code></p>
@@ -327,7 +331,7 @@
   <h2>faq</h2>
   <dl>
     <dt>is it secure?</dt>
-    <dd>It's security through obscurity: about 103 bits of it. Anyone with your link has root on your machine, so don't paste it anywhere you wouldn't paste a root password.</dd>
+    <dd>Currently no. It's security through obscurity: about 103 bits of it. Anyone with your link has root on your machine, so don't paste it anywhere you wouldn't paste a root password. Want it locked down? <a href="https://github.com/nyacg/computer-made-of-pages">Fork it on GitHub</a> and do whatever you want with it.</dd>
     <dt>why is it slow?</dt>
     <dd>Every instruction your programs run is interpreted. <code>sha256sum</code> manages about 3 MB/s, and <code>apk add python3</code> takes about 30 seconds. The disk is the fast part.</dd>
     <dt>what can it reach?</dt>
@@ -469,7 +473,7 @@
       <span class="tag">faq</span>
       <h2>questions</h2>
       <dl>
-        <dt>is it secure?</dt><dd>It's security through obscurity. Anyone with your link has root on your machine, so don't paste it anywhere you wouldn't paste a root password.</dd>
+        <dt>is it secure?</dt><dd>Currently no. It's security through obscurity. Anyone with your link has root on your machine, so don't paste it anywhere you wouldn't paste a root password. Want it locked down? <a href="https://github.com/nyacg/computer-made-of-pages">Fork it on GitHub</a> and do whatever you want with it.</dd>
         <dt>why is it slow?</dt><dd>Every instruction your programs run is interpreted. <code>apk add python3</code> takes about 30 seconds. The disk is the fast part.</dd>
         <dt>it froze</dt><dd>Sometimes the guest spins and the object stops answering for up to 5 minutes. Reload the page. Your saved pages are fine.</dd>
         <dt>what can it reach?</dt><dd>HTTP and HTTPS only, at most 16 connections at a time, and no private addresses. Some sites behind Cloudflare won't connect.</dd>
@@ -932,10 +936,12 @@ const LOGOS = { cloudflare: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAA
 function barsHTML(t) {
   const max = t.chart.max;
   const rows = t.rows.map(r => {
-    const w = Math.max(.6, r.v / max * 100), ext = r.hi ? (r.hi - r.v) / max * 100 : 0;
+    const w = Math.max(.6, Math.min(r.v, max) / max * 100);
+    // A range that runs past the axis (Vercel's busy-CPU price) is drawn as a dashed outline off the end.
+    const over = r.hi > max, ext = r.hi ? (Math.min(r.hi, max) - r.v) / max * 100 + (over ? 4 : 0) : 0;
     const name = r.cells[0], size = r.cells[1], price = r.cells[2];
     const logo = r.logo === "us" ? '<span class="mark">▚</span>' : `<img alt="" src="${LOGOS[r.logo]}">`;
-    return `<div class="bar-row${r.us ? " us" : ""}" title="${name}: ${size}, ${price} ${t.chart.unit}"><div class="bar-lab">${logo}<span><b>${name}</b><small>${size}</small></span></div><div class="bar-track"><i style="width:${w}%"></i>${ext ? `<em style="left:${w}%;width:${ext}%"></em>` : ""}</div><div class="bar-val">${price}</div></div>`;
+    return `<div class="bar-row${r.us ? " us" : ""}" title="${name}: ${size}, ${price} ${t.chart.unit}"><div class="bar-lab">${logo}<span><b>${name}</b><small>${size}</small></span></div><div class="bar-track"><i style="width:${w}%"></i>${ext ? `<em class="${over ? "over" : ""}" style="left:${w}%;width:${ext}%"></em>` : ""}</div><div class="bar-val">${price}</div></div>`;
   }).join("");
   const table = `<table><tr>${t.head.map(h => `<th>${h}</th>`).join("")}</tr>${t.rows.map(r => `<tr>${r.cells.map((x, i) => `<td data-h="${t.head[i] ?? ""}"${r.us && i ? ' class="us"' : ""}>${x}</td>`).join("")}</tr>`).join("")}</table>`;
   return `<div class="bars" role="img" aria-label="${t.title}">${rows}</div><details><summary>as a table</summary>${table}</details>`;

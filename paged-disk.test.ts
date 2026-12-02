@@ -270,3 +270,25 @@ test("swarm replies parse: dividers in either order, stray fences and tool-call 
 	assert.deepEqual(parseSite("=== content.md ===\n# md first\n=== theme.css ===\nb{x:y}"), { md: "# md first", css: "b{x:y}" });
 	assert.deepEqual(parseSite("```markdown\n# only markdown\n```"), {});
 });
+
+test("cron: parse and find the next run (UTC)", async () => {
+	const { parseCrontab, nextRun, nextFor } = await import("./cron.ts");
+	const stock = "*/15\t*\t*\t*\t*\trun-parts /etc/periodic/15min\n0\t*\t*\t*\t*\trun-parts /etc/periodic/hourly\n";
+	assert.equal(parseCrontab(stock).entries.length, 0, "stock lines for empty /etc/periodic folders are skipped");
+	assert.equal(parseCrontab(stock, ["hourly"]).entries.length, 1);
+	const { entries, errors } = parseCrontab("# c\nSHELL=/bin/sh\n*/5 * * * * echo a\n30 2 * * mon-fri echo b\n@daily echo c\n@reboot echo d\n61 * * * * bad\n");
+	assert.equal(entries.length, 3); assert.equal(errors.length, 1);
+	const t = Date.UTC(2026, 11, 2, 6, 3, 20); // Wed 2026-12-02 06:03:20 UTC
+	assert.equal(new Date(nextFor(entries[0], t)!).toISOString(), "2026-12-02T06:05:00.000Z");
+	assert.equal(new Date(nextFor(entries[1], t)!).toISOString(), "2026-12-03T02:30:00.000Z");
+	assert.equal(new Date(nextFor(entries[2], t)!).toISOString(), "2026-12-03T00:00:00.000Z");
+	assert.equal(new Date(nextFor(entries[1], Date.UTC(2026, 11, 4, 3))!).toISOString(), "2026-12-07T02:30:00.000Z", "Friday -> Monday");
+	const n = nextRun(entries, t)!;
+	assert.deepEqual([new Date(n.at).toISOString(), n.cmds], ["2026-12-02T06:05:00.000Z", ["echo a"]]);
+	// a minimum interval pushes the run out to the first due minute after it
+	assert.equal(new Date(nextRun(entries, t, Date.UTC(2026, 11, 2, 6, 8))!.at).toISOString(), "2026-12-02T06:10:00.000Z");
+	// both day fields restricted: either matches (the 1st, or any Sunday)
+	const [e] = parseCrontab("0 0 1 * sun x").entries;
+	assert.equal(new Date(nextFor(e, t)!).toISOString(), "2026-12-06T00:00:00.000Z");
+	assert.equal(new Date(nextFor(parseCrontab("0 0 29 2 * leap").entries[0], t)!).toISOString(), "2028-02-29T00:00:00.000Z");
+});

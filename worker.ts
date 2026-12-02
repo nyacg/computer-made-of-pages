@@ -134,7 +134,7 @@ export default {
 					case "ws": return terminal(request, vm(id), id, url, ctx);
 					case "info": {
 						const i = await vm(id).info(id);
-						return json({ running: i.running, sessions: i.sessions, boot: i.boot, sizeBytes: i.sizeBytes, ovlBytes: i.ovlBytes, mappedPages: i.mappedPages, gens: i.gens, pcachePages: i.pcachePages, pcacheLimit: i.pcacheLimit, missMode: i.missMode, r2Gets: i.stats.r2Gets, cacheHits: i.stats.cacheHits });
+						return json({ cron: { jobs: i.cron.jobs, next: i.cron.next?.at ?? null, runs: i.cron.history.length, unattended: i.cron.unattended, max: i.cron.max, paused: i.cron.paused }, running: i.running, sessions: i.sessions, boot: i.boot, sizeBytes: i.sizeBytes, ovlBytes: i.ovlBytes, mappedPages: i.mappedPages, gens: i.gens, pcachePages: i.pcachePages, pcacheLimit: i.pcacheLimit, missMode: i.missMode, r2Gets: i.stats.r2Gets, cacheHits: i.stats.cacheHits });
 					}
 					case "preview": {
 						const pid = await vm(id).previewId(id);

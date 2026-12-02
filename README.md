@@ -70,6 +70,21 @@ Admin (`ADMIN_TOKEN`): `/console?m=NAME&token=TOKEN` (a terminal for any name), 
 (body: a shell command, run as root), and `/admin/{info,fold,evict,stop,checkpoint,reset,mode,fork}`.
 `bench.mjs` uses these; see `worker.ts`.
 
+## Cron, for a machine that sleeps
+
+The guest only runs while a request drives it, so `crond` inside it would stop with the machine.
+Instead the host reads `/etc/crontabs/root` (`crontab -e`) on boot, after commands and terminal
+activity, and at stop, and sets a Durable Object alarm for the next due minute (`cron.ts`, UTC).
+The alarm boots the machine, sets its clock, runs the due jobs as root in `/root` (output appended
+to `/var/log/cron.log`), re-reads the crontab, and stops the machine if nobody was using it.
+
+- At most one run per machine every 5 minutes (`CRON_MIN_INTERVAL_S`).
+- After 20 runs with no one using the machine (`CRON_MAX_UNATTENDED`), cron pauses; the next visit resumes it.
+- Alpine's stock `run-parts /etc/periodic/*` lines are skipped while those folders are empty.
+- The clock: the guest's time comes from the host at boot but starts ~2 s behind (Workers' clock
+  doesn't advance while the boot computes) and drifts. The host sets it with `date -s` at boot, at
+  each crontab read, and before each job. Measured: jobs saw 06:04:00 and 06:09:00 exactly.
+
 ## Limits (a public link costs money)
 
 `limits.ts` keeps fixed-window counters in a `Limits` Durable Object: one object per IP and one global. All limits are vars in `wrangler.jsonc`; `/admin/limits` shows the global counts.

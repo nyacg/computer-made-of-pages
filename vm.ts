@@ -9,6 +9,7 @@ import kernelWasm from "unkernel/unkernel.wasm";
 import { baseById, ensureBase } from "./base";
 import { GuestNet } from "./net";
 import { Agent } from "./agent";
+import { nextRun, parseCrontab } from "./cron";
 import { spendAiTokens, takeAiCall, type LimitEnv } from "./limits";
 import type { HostCommandContext } from "unkernel/web";
 import { PagedDisk, readHead, type Bucket, type DiskStats, type MissMode, type Storage } from "./paged-disk";
@@ -29,6 +30,8 @@ export interface Env extends LimitEnv {
 	PCACHE_PAGES?: string;
 	GUEST_MIB?: string;
 	BASE_ID?: string;
+	CRON_MIN_INTERVAL_S?: string;
+	CRON_MAX_UNATTENDED?: string;
 	AI: Ai;
 }
 
@@ -212,9 +215,7 @@ export class Vm extends DurableObject<Env> {
 			throw e;
 		}));
 		const vm = await boot;
-		// No alarms while a guest runs: an alarm invocation can become the request that last woke
-		// the kernel, and when it ends the guest stops making progress (see alarm()).
-		await this.ctx.storage.deleteAlarm();
+		this.#cronSoon(disk, true);
 		return { vm, disk, booted: this.#boot };
 	}
 
@@ -255,7 +256,10 @@ export class Vm extends DurableObject<Env> {
 				try {
 					// Same as computerplease: the root's upper layer is on the data disk, and /data is
 					// mounted sync so each guest write reaches SQLite before the guest moves on.
-					const r = await this.#drive(disk, vm.exec("/bin/sh", ["-c", "if grep -qx 'upper=data' /run/kw-base && mount -o remount,sync /data; then exit 0; fi; cat /run/kw-base >&2; dmesg | grep -iE 'wdb|ext4|kwblk|i/o|error|overlay' | tail -25 >&2; exit 1"], { user: "root", signal: controller.signal, timeout: 7500 }));
+					// The guest's clock comes from the host at boot but starts ~2 s behind (Workers' clock
+					// stands still while the boot computes) and drifts; set it now, and again at each
+					// crontab read and before each cron job.
+					const r = await this.#drive(disk, vm.exec("/bin/sh", ["-c", `date -u -s @${Math.round(Date.now() / 1000)} >/dev/null 2>&1; ` + "if grep -qx 'upper=data' /run/kw-base && mount -o remount,sync /data; then exit 0; fi; cat /run/kw-base >&2; dmesg | grep -iE 'wdb|ext4|kwblk|i/o|error|overlay' | tail -25 >&2; exit 1"], { user: "root", signal: controller.signal, timeout: 7500 }));
 					if (r.exitCode !== 0) throw new Error(`guest setup failed: ${r.stderr}`);
 					this.#boot = { ms: Date.now() - t0, prefill, mode: disk.missMode, attempts: attempt };
 					console.log(`[boot] ${JSON.stringify(this.#boot)}`);
@@ -290,7 +294,9 @@ export class Vm extends DurableObject<Env> {
 			return { stdout: "", stderr: String(e), code: null, ms: Date.now() - t0, boot: booted, timedOut: true, pendingMisses: disk.info().pendingMisses, disk: diff(disk.stats, before) };
 		} finally {
 			this.#lastUse = Date.now();
+			this.#visited();
 			this.#maybeFold();
+			this.#cronSoon(disk);
 		}
 	}
 
@@ -305,17 +311,19 @@ export class Vm extends DurableObject<Env> {
 	async open(m: string, cols: number, rows: number): Promise<Session> {
 		const { vm, disk } = await this.#ensure(m);
 		const pty = await this.#drive(disk, vm.spawn("/bin/sh", ["-l"], { user: "root", pty: true, cols, rows, term: "xterm-256color" }));
+		this.#visited();
 		const session = new Session(pty, p => this.#drive(disk, p), () => {
 			this.#sessions.delete(session);
 			this.#lastUse = Date.now();
-		}, () => this.#maybeFold());
+			this.#cronSoon(disk);
+		}, () => { this.#maybeFold(); this.#cronSoon(disk); });
 		this.#sessions.add(session);
 		return session;
 	}
 
 	async info(m: string) {
 		const disk = await this.#openDisk(m);
-		return { running: !!this.#guest, sessions: this.#sessions.size, boot: this.#boot, ...disk.info() };
+		return { running: !!this.#guest, sessions: this.#sessions.size, boot: this.#boot, cron: this.#cronInfo(), ...disk.info() };
 	}
 
 	async fold(m: string) {
@@ -396,6 +404,7 @@ export class Vm extends DurableObject<Env> {
 		this.#boot = undefined;
 		if (!guest) return { stopped: false };
 		const vm = await guest.catch(() => null);
+		if (vm && this.#disk && !this.#inCron) await this.#cronSync(this.#disk, vm);
 		if (vm) {
 			await vm.stop();
 			await vm.exited.catch(() => {});
@@ -441,10 +450,120 @@ export class Vm extends DurableObject<Env> {
 		return { ...c, reset: true };
 	}
 
-	/** Only set while no guest runs (nothing schedules one now); kept for old alarms. */
+	// ---------------- cron, for a machine that sleeps ----------------
+	// The guest's crontab (/etc/crontabs/root, `crontab -e`) is read by the host; an alarm wakes
+	// the machine at the next due minute, runs the due jobs as root (output appended to
+	// /var/log/cron.log), and puts it back to sleep if nobody was using it.
+	#cronRead = 0;
+	#cronBusy = false;
+	#inCron = false;
+
+	#cronPending = false;
+	/** Read the crontab soon: at once, or 20 s after the last read (deferred, never dropped, so an edit is always seen). */
+	#cronSoon(disk: PagedDisk, now = false) {
+		if (this.#cronPending) return;
+		const wait = now ? 0 : Math.max(0, this.#cronRead + 20_000 - Date.now());
+		this.#cronPending = true;
+		this.ctx.waitUntil((async () => {
+			if (wait) await this.#drive(disk, new Promise(r => setTimeout(r, wait)));
+			this.#cronPending = false;
+			const vm = this.#vm;
+			if (vm && !this.#cronBusy) await this.#cronSync(disk, vm);
+		})().catch(e => { this.#cronPending = false; console.log(`[cron] ${e}`); }));
+	}
+
+	/** Read the crontab (and set the guest clock), then schedule the next run. */
+	async #cronSync(disk: PagedDisk, vm: KernelInstance) {
+		if (this.#cronBusy) return;
+		this.#cronBusy = true;
+		this.#cronRead = Date.now();
+		try {
+			const script = `date -u -s @${Math.round(Date.now() / 1000)} >/dev/null 2>&1; cat /etc/crontabs/root 2>/dev/null; echo "#@@periodic"; for d in 15min hourly daily weekly monthly; do [ -n "$(ls -A /etc/periodic/$d 2>/dev/null)" ] && echo $d; done; true`;
+			const r = await this.#drive(disk, vm.exec("/bin/sh", ["-c", script], { user: "root", timeout: 10_000, signal: AbortSignal.timeout(20_000) }));
+			const [tab, per = ""] = r.stdout.split("#@@periodic\n");
+			const kv = this.ctx.storage.kv;
+			kv.put("crontab", tab);
+			kv.put("cronPeriodic", per.split("\n").map(x => x.trim()).filter(Boolean));
+			await this.#cronSchedule();
+		} catch (e) {
+			console.log(`[cron] reading the crontab failed: ${e}`);
+		} finally {
+			this.#cronBusy = false;
+		}
+	}
+
+	async #cronSchedule() {
+		const kv = this.ctx.storage.kv;
+		const { entries } = parseCrontab(kv.get<string>("crontab") ?? "", kv.get<string[]>("cronPeriodic") ?? []);
+		const gap = Number(this.env.CRON_MIN_INTERVAL_S ?? 300) * 1000;
+		// Cron pauses after CRON_MAX_UNATTENDED runs with no one using the machine; a visit resumes it.
+		const paused = (kv.get<number>("cronUnattended") ?? 0) >= this.#cronMax;
+		const next = entries.length && !paused ? nextRun(entries, Date.now(), (kv.get<number>("cronLastRun") ?? 0) + gap) : null;
+		if (!next) {
+			kv.delete("cronNext");
+			await this.ctx.storage.deleteAlarm();
+			return;
+		}
+		kv.put("cronNext", next);
+		if ((await this.ctx.storage.getAlarm()) !== next.at) await this.ctx.storage.setAlarm(next.at);
+	}
+
+	get #cronMax() { return Number(this.env.CRON_MAX_UNATTENDED ?? 20); }
+
+	/** A person used the machine: cron's unattended count starts again. */
+	#visited() {
+		const kv = this.ctx.storage.kv;
+		kv.put("lastVisit", Date.now());
+		if (kv.get<number>("cronUnattended")) kv.put("cronUnattended", 0);
+	}
+
+	#cronInfo() {
+		const kv = this.ctx.storage.kv;
+		const { entries, errors } = parseCrontab(kv.get<string>("crontab") ?? "", kv.get<string[]>("cronPeriodic") ?? []);
+		const next = kv.get<{ at: number; cmds: string[] }>("cronNext") ?? null;
+		const history = kv.get<{ at: number; cmd: string; code: number | null; ms: number }[]>("cronHistory") ?? [];
+		const unattended = kv.get<number>("cronUnattended") ?? 0;
+		return { jobs: entries.map(e => e.line), errors, next, history, unattended, max: this.#cronMax, paused: unattended >= this.#cronMax };
+	}
+
 	async alarm() {
-		if (this.#guest) return;
-		this.#maybeFold();
+		const kv = this.ctx.storage.kv;
+		const m = kv.get<string>("machine"), next = kv.get<{ at: number; cmds: string[] }>("cronNext");
+		if (!m || !next) { if (!this.#guest) this.#maybeFold(); return; }
+		if (Date.now() < next.at - 2000) { await this.ctx.storage.setAlarm(next.at); return; }
+		if ((kv.get<number>("cronUnattended") ?? 0) >= this.#cronMax) {
+			console.log(`[cron] ${m}: ${this.#cronMax} runs with no visit; paused until someone uses the machine`);
+			kv.delete("cronNext");
+			return;
+		}
+		const wasRunning = !!this.#guest;
+		this.#inCron = true;
+		try {
+			const { vm, disk } = await this.#ensure(m);
+			const history = kv.get<{ at: number; cmd: string; code: number | null; ms: number }[]>("cronHistory") ?? [];
+			for (const cmd of next.cmds) {
+				const t0 = Date.now();
+				// argv, not interpolation: $1 is the job, run by sh as cron would.
+				const script = `date -u -s @${Math.round(Date.now() / 1000)} >/dev/null 2>&1; cd /root; echo "== $(date -u '+%Y-%m-%d %H:%M:%S UTC') $1" >> /var/log/cron.log; sh -c "$1" >> /var/log/cron.log 2>&1`;
+				let code: number | null = null;
+				try {
+					const r = await this.#drive(disk, vm.exec("/bin/sh", ["-c", script, "sh", cmd], { user: "root", timeout: 10_000, signal: AbortSignal.timeout(120_000) }));
+					code = r.exitCode;
+				} catch (e) {
+					console.log(`[cron] ${m}: ${cmd}: ${e}`);
+				}
+				history.push({ at: next.at, cmd, code, ms: Date.now() - t0 });
+			}
+			kv.put("cronHistory", history.slice(-20));
+			kv.put("cronUnattended", (kv.get<number>("cronUnattended") ?? 0) + 1);
+			kv.put("cronLastRun", next.at);
+			await this.#cronSync(disk, vm); // the job may have changed the crontab
+			this.#maybeFold();
+		} finally {
+			this.#inCron = false;
+		}
+		// Back to sleep if this alarm is what woke it.
+		if (!wasRunning && !this.#sessions.size) await this.stop(m);
 	}
 }
 

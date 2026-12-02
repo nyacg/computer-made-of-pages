@@ -34,6 +34,10 @@
     // Output tokens per day across the experiment, reasoning included (~$1.20 per million on
     // deepseek-v4.1-flash, so 10M is ~$12/day at most). Calls can use up to 32k tokens each.
     "AI_TOKENS_PER_DAY": "10000000",
+    // Cron (vm.ts): an alarm wakes a sleeping machine for its crontab. At most one run per
+    // machine every 5 minutes, and paused after 20 runs with no one using the machine.
+    "CRON_MIN_INTERVAL_S": "300",
+    "CRON_MAX_UNATTENDED": "20",
     "SWARMS_PER_IP_HOUR": "3",
     "SWARMS_PER_IP_DAY": "10",
     "SWARMS_PER_DAY": "300"
