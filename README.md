@@ -62,6 +62,19 @@ Admin (`ADMIN_TOKEN`): `/console?m=NAME&token=TOKEN` (a terminal for any name), 
 (body: a shell command, run as root), and `/admin/{info,fold,evict,stop,checkpoint,reset,mode,fork}`.
 `bench.mjs` uses these; see `worker.ts`.
 
+## Limits (a public link costs money)
+
+`limits.ts` keeps fixed-window counters in a `Limits` Durable Object: one object per IP and one global. All limits are vars in `wrangler.jsonc`; `/admin/limits` shows the global counts.
+
+| limit | default | what happens when it is hit |
+|---|---|---|
+| new machines per IP | 5 an hour, 20 a day (`/new` and forks) | a 429 page that says when to try again |
+| new machines in all | 1,000 a day | a 429 page |
+| AI model calls, whole experiment | 3,000 a day, 20,000 in all (one `agent` prompt makes up to 16) | `agent` says the budget is spent; the machine keeps working |
+| AI prompts per machine | 30 an hour, 150 a day (`agent.ts`) | `agent` says so |
+
+A public id must be minted by `/new` or a fork, so a made-up 20-character id gets a 404. A machine whose object was wiped is still recognised by its head in R2.
+
 ## Miss modes (`/admin/mode?v=`)
 
 A guest read whose page is not in the object is the open question: computerplease found that a

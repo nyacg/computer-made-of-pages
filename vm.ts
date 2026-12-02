@@ -9,14 +9,15 @@ import kernelWasm from "unkernel/unkernel.wasm";
 import { ensureBase } from "./base";
 import { GuestNet } from "./net";
 import { Agent } from "./agent";
+import { takeAiCall, type LimitEnv } from "./limits";
 import type { HostCommandContext } from "unkernel/web";
-import { PagedDisk, type DiskStats, type MissMode, type Storage } from "./paged-disk";
+import { PagedDisk, readHead, type Bucket, type DiskStats, type MissMode, type Storage } from "./paged-disk";
 
 if (!("location" in globalThis)) {
 	Object.defineProperty(globalThis, "location", { value: new URL("https://unkernel.invalid/") });
 }
 
-export interface Env {
+export interface Env extends LimitEnv {
 	VM: DurableObjectNamespace<Vm>;
 	BUCKET: R2Bucket;
 	ASSETS: Fetcher;
@@ -129,9 +130,23 @@ export class Vm extends DurableObject<Env> {
 				if (signal.aborted && !o.signal.aborted) return { code: null, out: "", timedOut: true };
 				throw e;
 			}
-		});
+		}, () => takeAiCall(this.env));
 		const agent = this.#agent;
 		return { agent: (c: HostCommandContext) => this.#hostCommand(() => agent.run(c)) };
+	}
+
+	/** A public machine exists once minted (by /new or a fork), or if it already holds a machine. */
+	async known(m: string): Promise<boolean> {
+		const kv = this.ctx.storage.kv;
+		if (kv.get<string>("machine") === m || kv.get<string>("minted") === m) return true;
+		// A machine whose object was wiped still has its head in R2.
+		if (await readHead(this.env.BUCKET as unknown as Bucket, m)) { kv.put("minted", m); return true; }
+		return false;
+	}
+
+	/** Called by the Worker when it hands out this id. */
+	mint(m: string) {
+		this.ctx.storage.kv.put("minted", m);
 	}
 
 	#machine(m: string) {

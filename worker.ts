@@ -19,8 +19,10 @@
 //   POST /admin/fork?from=&to=    checkpoint `from`, then point `to` at the same R2 data
 import { forkHead, type MissMode } from "./paged-disk";
 import { Vm, type Env } from "./vm";
+import { peekLimits, takeMachine } from "./limits";
 
 export { Vm, Session } from "./vm";
+export { Limits } from "./limits";
 
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v, null, 2), { status, headers: { "content-type": "application/json" } });
 const MACHINE = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -37,6 +39,14 @@ function machineParam(url: URL, name = "m"): string {
 	if (!MACHINE.test(m)) throw new HttpError(400, `?${name}= must match ${MACHINE}`);
 	return m;
 }
+
+const clientIp = (r: Request) => r.headers.get("cf-connecting-ip") ?? "unknown";
+
+const page = (title: string, body: string, status: number) => new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>
+<body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#0d0f12;color:#d6d3c4;font:15px/1.6 ui-monospace,Menlo,monospace">
+<div style="max-width:560px;padding:32px"><h1 style="font-size:22px;margin:0 0 10px"><span style="color:#ffb454">▚</span> ${title}</h1><p style="color:#9aa0a8">${body}</p><p><a style="color:#ffb454" href="/">← a computer made of pages</a></p></div></body>`, { status, headers: { "content-type": "text/html; charset=utf-8" } });
+const limited = (why: string) => page("slow down a little", why, 429);
+const notFound = () => page("no such computer", "This link doesn't open a computer. Check you copied all 20 characters, or boot a new one.", 404);
 
 class HttpError extends Error {
 	constructor(public status: number, message: string) { super(message); }
@@ -57,11 +67,17 @@ export default {
 			if (url.pathname === "/") return page("landing.html");
 			if (url.pathname === "/compare.json") return page("compare.json");
 			// ?run=CMD rides along: the terminal types it once the machine is up.
-			if (url.pathname === "/new") return Response.redirect(new URL(`/m/${newId()}${url.search}`, url).toString(), 302);
+			if (url.pathname === "/new") {
+				const no = await takeMachine(env, clientIp(request));
+				if (no) return limited(no);
+				const id = newId();
+				await vm(id).mint(id);
+				return Response.redirect(new URL(`/m/${id}${url.search}`, url).toString(), 302);
+			}
 			const pub = url.pathname.match(/^\/m\/([^/]+)(?:\/(ws|info|save|fork))?$/);
 			if (pub) {
 				const id = pub[1];
-				if (!PUBLIC_ID.test(id)) throw new HttpError(404, "no such machine");
+				if (!PUBLIC_ID.test(id) || !(await vm(id).known(id))) return notFound();
 				switch (pub[2]) {
 					case undefined: return page("terminal.html");
 					case "ws": return terminal(request, vm(id), id, url, ctx);
@@ -77,7 +93,10 @@ export default {
 					case "fork": {
 						if (request.method !== "POST") throw new HttpError(405, "POST");
 						// A live fork: the original keeps running; the copy boots in its own object.
+						const no = await takeMachine(env, clientIp(request));
+						if (no) throw new HttpError(429, no);
 						const to = newId();
+						await vm(to).mint(to);
 						const r = await vm(id).fork(id, to);
 						return json({ id: to, ms: r.ms, running: r.running });
 					}
@@ -105,6 +124,7 @@ export default {
 					return json(await retry(() => vm(m).exec(m, cmd, Number(url.searchParams.get("timeout") ?? 120_000))));
 				}
 				case "/admin/info": { const m = machineParam(url); return json(await vm(m).info(m)); }
+				case "/admin/limits": return json(await peekLimits(env));
 				case "/admin/fold": { const m = machineParam(url); return json(await vm(m).fold(m)); }
 				case "/admin/evict": { const m = machineParam(url); return json(await vm(m).evict(m, url.searchParams.has("edge"))); }
 				case "/admin/stop": { const m = machineParam(url); return json(await vm(m).stop(m)); }
