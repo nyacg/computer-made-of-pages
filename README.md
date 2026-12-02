@@ -1,10 +1,17 @@
-# spikes/vm-disk: a Linux VM in a Durable Object, its disk in R2
+# a computer made of pages
+
+**Try it: https://pagedb-vm-disk.do-pool-lab.workers.dev**
+
+A real Linux computer inside one Cloudflare Durable Object, whose 4 GiB disk is 64 KiB pages in R2.
+Fork it while it runs, wipe the object and it boots back byte for byte, half a cent an hour.
+Measurements and costs: [docs/results.md](docs/results.md).
 
 A machine per name. Each runs [unkernel](https://github.com/pithings/unkernel) (Linux compiled to
 wasm; aarch64 Alpine user space under its kwemu emulator) inside one Durable Object, the way
 [computerplease.dev](https://github.com/southpolesteve/computerplease) does. The difference is the
 data disk: computerplease keeps it in the object's SQLite (128 MiB). Here it is a 4 GiB ext4 whose
-durable home is R2, served through pagedb's tiers:
+durable home is R2, served through the tiers of [pagedb](https://github.com/nyacg/pagedb), where this
+started as a spike (`spikes/vm-disk`, history kept):
 
 ```
 guest read ──> overlay (dirty 4 KiB blocks, SQLite) ──> RAM LRU (64 KiB pages) ──> SQLite page cache
@@ -35,13 +42,14 @@ there. In production a fork took 53 ms in the object (1.3 s for the request) and
 ## Running
 
 ```sh
-npm install                                  # unkernel, wrangler, tsx (spike-local)
+npm install                                  # unkernel, wrangler, tsx
 gh release download v0.2.0-261127-3b71fa5 -R pithings/unkernel -p alpine.erofs -D assets
 node --import tsx --test paged-disk.test.ts  # the disk against a reference array
 echo ADMIN_TOKEN=local > .dev.vars && npx wrangler dev --local
-# deploy (from the repo root so wrangler finds the Cloudflare token in .env):
-npx wrangler deploy -c spikes/vm-disk/wrangler.jsonc
-npx wrangler secret put ADMIN_TOKEN -c spikes/vm-disk/wrangler.jsonc
+# deploy: set CLOUDFLARE_API_TOKEN, create an R2 bucket and name it in wrangler.jsonc
+# (r2_buckets; the live one is called "pagedb"), then:
+npx wrangler deploy
+npx wrangler secret put ADMIN_TOKEN
 node bench.mjs https://pagedb-vm-disk.do-pool-lab.workers.dev $TOKEN vm1 64
 ```
 
@@ -85,7 +93,7 @@ synchronous. The spike has three answers:
 - `pump`: the read returns a Promise and queues its pages; whichever live request is driving the guest (an `/exec`, the terminal's read loop) fetches them (`PagedDisk.drive`).
 - `direct`: the read fetches by itself.
 
-Results: [bench/results/vm1-vm-disk.md](../../bench/results/vm1-vm-disk.md). In short:
+Results: [docs/results.md](docs/results.md). In short:
 - In production, both `pump` and `direct` lazy reads completed every cold read without a stall. A cold read of 16 MiB takes 2.1–2.3 s from R2, about 0.5 s from the edge cache, and 0.2 s from SQLite.
 - A wiped object rebuilt itself from R2 with matching hashes.
 - Forks share all data.
@@ -105,4 +113,4 @@ Open problem: occasionally the guest spins without yielding and the object stops
 - `wait-async.ts`: computerplease's workerd fix for `Atomics.waitAsync` (MIT).
 - `bench.mjs`: the scenarios in the results doc.
 
-unkernel is GPL-2.0 (kernel) / MIT (JS); it stays a dependency of this spike only.
+MIT (see LICENSE). unkernel, a dependency, is GPL-2.0 (kernel) / MIT (JS). `wait-async.ts` and the VM lifecycle in `vm.ts` follow computerplease (MIT, Steve Faulkner).

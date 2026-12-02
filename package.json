@@ -1,8 +1,8 @@
 {
-  "name": "pagedb-vm-disk",
+  "name": "computer-made-of-pages",
   "private": true,
   "type": "module",
-  "description": "Spike: a Linux VM (unkernel) in a Durable Object whose disk lives on pagedb-style tiers (R2 base + SQLite overlay + fold)",
+  "description": "A Linux computer (unkernel) in one Cloudflare Durable Object, its disk as 64 KiB pages in R2",
   "license": "MIT",
   "dependencies": {
     "unkernel": "0.2.0-261127-3b71fa5"
