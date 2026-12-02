@@ -84,44 +84,61 @@
             "64 MiB guest, interpreted aarch64",
             "$0.0056"
           ],
-          "us": true
+          "us": true,
+          "logo": "us",
+          "v": 0.0056
         },
         {
           "cells": [
             "Cloudflare Containers (lite)",
             "1/16 vCPU, 256 MiB, native",
             "$0.0073"
-          ]
+          ],
+          "logo": "cloudflare",
+          "v": 0.0073
         },
         {
           "cells": [
             "Vercel Sandbox",
             "1 vCPU, 2 GB",
             "$0.055–0.17"
-          ]
+          ],
+          "logo": "vercel",
+          "v": 0.055,
+          "hi": 0.17
         },
         {
           "cells": [
             "Daytona",
             "1 vCPU, 1 GiB, 3 GiB disk",
             "$0.067"
-          ]
+          ],
+          "logo": "daytona",
+          "v": 0.067
         },
         {
           "cells": [
             "Modal Sandboxes",
             "1 vCPU, 1 GiB",
             "$0.095"
-          ]
+          ],
+          "logo": "modal",
+          "v": 0.095
         },
         {
           "cells": [
             "E2B",
             "2 vCPU, 512 MiB (base template)",
             "$0.109"
-          ]
+          ],
+          "logo": "e2b",
+          "v": 0.109
         }
-      ]
+      ],
+      "chart": {
+        "max": 0.17,
+        "unit": "per hour"
+      }
     },
     {
       "title": "three ways to use one",
