@@ -9,7 +9,7 @@
 // What makes it cheap: a fork copies a page map, not a disk; an idle machine costs nothing.
 import { DurableObject } from "cloudflare:workers";
 import { forkHead } from "./paged-disk";
-import { takeAiCall } from "./limits";
+import { spendAiTokens, takeAiCall } from "./limits";
 import { MODEL } from "./agent";
 import { parseSite } from "./site-parse";
 import type { Env, Vm } from "./vm";
@@ -35,6 +35,7 @@ export interface SwarmNode {
 export interface SwarmState {
 	run: string; brief: string; n: number; phase: string; started: number; finished?: number;
 	nodes: SwarmNode[]; log: { t: number; msg: string }[]; winner?: string; aiCalls: number; error?: string;
+	tokensIn?: number; tokensOut?: number;
 }
 
 const TOOL_SCORES = {
@@ -117,7 +118,10 @@ export class Swarm extends DurableObject<Env> {
 			if (spent) throw new Error(spent);
 			this.#s!.aiCalls++;
 			try {
-				const r = await this.env.AI.run(MODEL as Parameters<Ai["run"]>[0], { messages: [...messages, ...(attempt > 1 ? [{ role: "user", content: `Use the ${toolName} tool.` }] : [])], tools: [tool], max_tokens: 8000 } as never) as { choices?: { message: { tool_calls?: { function: { name: string; arguments: string } }[]; content?: string } }[] };
+				const r = await this.env.AI.run(MODEL as Parameters<Ai["run"]>[0], { messages: [...messages, ...(attempt > 1 ? [{ role: "user", content: `Use the ${toolName} tool.` }] : [])], tools: [tool], max_completion_tokens: 32000 } as never) as { usage?: { prompt_tokens?: number; completion_tokens?: number }; choices?: { message: { tool_calls?: { function: { name: string; arguments: string } }[]; content?: string } }[] };
+				await spendAiTokens(this.env, r.usage);
+				this.#s!.tokensIn = (this.#s!.tokensIn ?? 0) + (r.usage?.prompt_tokens ?? 0);
+				this.#s!.tokensOut = (this.#s!.tokensOut ?? 0) + (r.usage?.completion_tokens ?? 0);
 				const call = r.choices?.[0]?.message?.tool_calls?.find(c => c.function.name === toolName);
 				if (call) return JSON.parse(call.function.arguments);
 				last = `no ${toolName} call`;
@@ -138,9 +142,13 @@ export class Swarm extends DurableObject<Env> {
 			if (spent) throw new Error(spent);
 			this.#s!.aiCalls++;
 			try {
-				// It's a reasoning model: at default effort its thinking can use the whole budget and
-				// leave no reply. Low effort keeps most replies to 2-5k tokens.
-				const r = await this.env.AI.run(MODEL as Parameters<Ai["run"]>[0], { messages, max_tokens: 8000, reasoning_effort: "low" } as never) as { choices?: { finish_reason?: string; message: { content?: string } }[] };
+				// It's a reasoning model: thinking counts against the budget. Low effort keeps most
+				// replies to 2-5k tokens (high scored the same in a blind test, at twice the tokens);
+				// 32k is headroom, and you pay only for tokens used.
+				const r = await this.env.AI.run(MODEL as Parameters<Ai["run"]>[0], { messages, max_completion_tokens: 32000, reasoning_effort: "low" } as never) as { usage?: { prompt_tokens?: number; completion_tokens?: number }; choices?: { finish_reason?: string; message: { content?: string } }[] };
+				await spendAiTokens(this.env, r.usage);
+				this.#s!.tokensIn = (this.#s!.tokensIn ?? 0) + (r.usage?.prompt_tokens ?? 0);
+				this.#s!.tokensOut = (this.#s!.tokensOut ?? 0) + (r.usage?.completion_tokens ?? 0);
 				const choice = r.choices?.[0];
 				const { md, css } = parseSite(choice?.message?.content ?? "");
 				// A reply cut off at the limit can still parse, with half a file: don't build it.

@@ -75,7 +75,7 @@ function clip(text: string, limit = TOOL_OUTPUT) {
 
 export class Agent {
 	/** `budget` takes one model call from the whole experiment's budget: null, or why not. */
-	constructor(private kv: SyncKvStorage, private ai: Ai, private exec: GuestExec, private budget: () => Promise<string | null> = async () => null, private model = MODEL) {}
+	constructor(private kv: SyncKvStorage, private ai: Ai, private exec: GuestExec, private budget: () => Promise<string | null> = async () => null, private spent: (usage?: { completion_tokens?: number }) => Promise<void> = async () => {}, private model = MODEL) {}
 
 	async run(c: HostCommandContext): Promise<number> {
 		const writer = c.stdout.getWriter();
@@ -97,7 +97,8 @@ export class Agent {
 			for (let turn = 0; turn < MAX_TURNS && !c.signal.aborted; turn++) {
 				const spent = await this.budget();
 				if (spent) { await say(`agent: ${spent}\n`); return 1; }
-				const r = await this.ai.run(this.model as Parameters<Ai["run"]>[0], { messages, tools: TOOLS, max_tokens: 4096 } as never) as { choices?: { message: { content?: string | null; tool_calls?: ToolCall[]; reasoning_content?: string } }[] };
+				const r = await this.ai.run(this.model as Parameters<Ai["run"]>[0], { messages, tools: TOOLS, max_completion_tokens: 32000, reasoning_effort: "low" } as never) as { usage?: { completion_tokens?: number }; choices?: { finish_reason?: string; message: { content?: string | null; tool_calls?: ToolCall[]; reasoning_content?: string } }[] };
+				await this.spent(r.usage);
 				const msg = r.choices?.[0]?.message;
 				if (!msg) throw new Error("the model returned nothing");
 				const calls = msg.tool_calls ?? [];

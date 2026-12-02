@@ -289,10 +289,10 @@
   <h2>a swarm of computers</h2>
   <p class="n-legend" style="margin-top:0">Forking is what makes a swarm cheap. Give <a href="/swarm">/swarm</a> a brief and six agents each get their own Linux machine, forked from a template with Python and a tiny site build. Each designs a website in a different direction, builds it with <code>python3 build.py</code> and serves it on its own preview URL. A judge scores them, the best two are forked while they run, and their children improve on the critique.</p>
   <div class="n-spec">
-    <div>one run</div><div>10 machines, 21 model calls, about 5 minutes</div>
-    <div>machine time</div><div>23 minutes ≈ $0.002 (idle machines cost nothing)</div>
+    <div>one run</div><div>10 machines, 12 model calls, about 2 minutes</div>
+    <div>cost</div><div>≈ $0.055 all in: $0.054 for the model (24k tokens in, 39k out), $0.0007 for 7 minutes of machine time (idle machines cost nothing)</div>
     <div>disk copied</div><div>0 bytes: every fork shares the template's pages</div>
-    <div>elsewhere</div><div>10 sandboxes, each with its own copy of the environment: ≈ $0.04 on E2B or Archil for the same minutes, with concurrency caps</div>
+    <div>elsewhere</div><div>the model costs the same; the machines don't: 10 sandboxes, each with its own copy of the environment, for the run's 2 minutes ≈ $0.04 on E2B, with concurrency caps</div>
   </div>
   <p class="n-legend"><a href="/swarm">▶ release a swarm</a> · or type <code>swarm a website for …</code> into the computer on the other side of the page with a face</p>
 
@@ -419,7 +419,7 @@
     <section class="sheet" id="swarmsheet">
       <span class="tag">swarm</span>
       <h2>a swarm of computers</h2>
-      <p>Six agents, six forked Linux machines, six websites, each built with <code>python3 build.py</code> and served from its own machine. A judge scores them; the best two are forked while they run and improved. One run: 10 machines, about 5 minutes, about <b>$0.002</b> of machine time, <b>0 bytes</b> of disk copied.</p>
+      <p>Six agents, six forked Linux machines, six websites, each built with <code>python3 build.py</code> and served from its own machine. A judge scores them; the best two are forked while they run and improved. One run: 10 machines, about 2 minutes, about <b>5¢ all in</b> (the model is $0.054 of it, the machines $0.0007), <b>0 bytes</b> of disk copied.</p>
       <p><a href="/swarm">▶ release a swarm</a>, or type <code>swarm a website for …</code> into the computer up top.</p>
     </section>
 

@@ -9,7 +9,7 @@ import kernelWasm from "unkernel/unkernel.wasm";
 import { baseById, ensureBase } from "./base";
 import { GuestNet } from "./net";
 import { Agent } from "./agent";
-import { takeAiCall, type LimitEnv } from "./limits";
+import { spendAiTokens, takeAiCall, type LimitEnv } from "./limits";
 import type { HostCommandContext } from "unkernel/web";
 import { PagedDisk, readHead, type Bucket, type DiskStats, type MissMode, type Storage } from "./paged-disk";
 
@@ -132,7 +132,7 @@ export class Vm extends DurableObject<Env> {
 				if (signal.aborted && !o.signal.aborted) return { code: null, out: "", timedOut: true };
 				throw e;
 			}
-		}, () => takeAiCall(this.env));
+		}, () => takeAiCall(this.env), u => spendAiTokens(this.env, u));
 		const agent = this.#agent;
 		return { agent: (c: HostCommandContext) => this.#hostCommand(() => agent.run(c)) };
 	}

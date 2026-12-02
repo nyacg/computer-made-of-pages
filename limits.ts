@@ -22,6 +22,15 @@ export class Limits extends DurableObject {
 		return { ok: true };
 	}
 
+	/** Add to counters without a check (spend that already happened, e.g. tokens a reply used). */
+	add(limits: Limit[], n: number) {
+		const kv = this.ctx.storage.kv, now = Date.now();
+		for (const l of limits) {
+			const key = `${l.name}:${l.windowMs ? Math.floor(now / l.windowMs) : 0}`;
+			kv.put(key, (kv.get<number>(key) ?? 0) + n);
+		}
+	}
+
 	/** Current counts, for /admin/limits. */
 	peek(limits: Limit[]): Record<string, { count: number; max: number }> {
 		const kv = this.ctx.storage.kv, now = Date.now();
@@ -41,6 +50,7 @@ export interface LimitEnv {
 	MACHINES_PER_DAY?: string;
 	AI_CALLS_PER_DAY?: string;
 	AI_CALLS_TOTAL?: string;
+	AI_TOKENS_PER_DAY?: string;
 	SWARMS_PER_IP_HOUR?: string;
 	SWARMS_PER_IP_DAY?: string;
 	SWARMS_PER_DAY?: string;
@@ -95,15 +105,28 @@ export async function takeSwarm(env: LimitEnv, ip: string): Promise<string | nul
 }
 
 /** One AI model call from the experiment's budget: null if allowed, else a reason. */
+/** Output tokens (reasoning included): what a call actually costs. Checked before a call, added after. */
+export function aiTokenLimits(env: LimitEnv): Limit[] {
+	return [{ name: "ai-tokens-day", max: num(env.AI_TOKENS_PER_DAY, 10_000_000), windowMs: DAY }];
+}
+
 export async function takeAiCall(env: LimitEnv): Promise<string | null> {
-	const r = await stub(env, "global").take(aiLimits(env));
+	// n = 0: refused only if today's tokens are already over the cap.
+	const tok = await stub(env, "global").take(aiTokenLimits(env), 0);
+	const r = tok.ok ? await stub(env, "global").take(aiLimits(env)) : { ok: false, limit: "ai-calls-day" };
 	if (r.ok) return null;
 	return r.limit === "ai-calls-day"
 		? "the experiment's AI budget for today is spent (it resets at 00:00 UTC). The computer still works; only the agent is resting."
 		: "the experiment's AI budget is spent. The computer still works; only the agent has retired.";
 }
 
+/** Record the tokens a model reply used (from its `usage`). */
+export async function spendAiTokens(env: LimitEnv, usage: { completion_tokens?: number } | undefined) {
+	const n = Math.max(0, Number(usage?.completion_tokens ?? 0));
+	if (n) await stub(env, "global").add(aiTokenLimits(env), n);
+}
+
 export async function peekLimits(env: LimitEnv) {
 	const g = stub(env, "global");
-	return { machines: await g.peek(machineLimits(env).global), ai: await g.peek(aiLimits(env)) };
+	return { machines: await g.peek(machineLimits(env).global), ai: await g.peek([...aiLimits(env), ...aiTokenLimits(env)]) };
 }

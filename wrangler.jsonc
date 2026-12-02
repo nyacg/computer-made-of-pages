@@ -31,6 +31,9 @@
     "MACHINES_PER_DAY": "1000",
     "AI_CALLS_PER_DAY": "3000",
     "AI_CALLS_TOTAL": "20000",
+    // Output tokens per day across the experiment, reasoning included (~$1.20 per million on
+    // deepseek-v4.1-flash, so 10M is ~$12/day at most). Calls can use up to 32k tokens each.
+    "AI_TOKENS_PER_DAY": "10000000",
     "SWARMS_PER_IP_HOUR": "3",
     "SWARMS_PER_IP_DAY": "10",
     "SWARMS_PER_DAY": "300"
