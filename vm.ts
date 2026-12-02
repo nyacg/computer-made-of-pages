@@ -220,6 +220,9 @@ export class Vm extends DurableObject<Env> {
 	async #start(disk: PagedDisk): Promise<KernelInstance> {
 		const t0 = Date.now();
 		let prefill: BootInfo["prefill"];
+		// A machine with a big page map (a fork of an installed template) fetches lazily: prefilling
+		// would copy every page it inherited into this object before it could boot.
+		if (disk.missMode === "prefill" && disk.mappedPages > 256) disk.missMode = "pump";
 		if (disk.missMode === "prefill") {
 			const p0 = Date.now();
 			prefill = { ...(await disk.prefill()), ms: Date.now() - p0 };
@@ -376,7 +379,10 @@ export class Vm extends DurableObject<Env> {
 		await this.stop(m);
 		const disk = await this.#openDisk(m);
 		const fold = await disk.fold();
-		const head = fold?.head ?? await disk.publishHead();
+		// Don't rewrite a head that's already current: R2 limits writes to one object, and a
+		// template is checkpointed by every fork that starts from it.
+		const current = fold ? null : await readHead(this.env.BUCKET as unknown as Bucket, m);
+		const head = fold?.head ?? (current && current.gen === disk.gen ? current : await disk.publishHead());
 		return { fold: fold && { ...fold, head: undefined }, head };
 	}
 

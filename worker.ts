@@ -27,6 +27,8 @@ export { Limits } from "./limits";
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v, null, 2), { status, headers: { "content-type": "application/json" } });
 const MACHINE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const PUBLIC_ID = /^[a-z0-9]{20}$/;
+// Pre-built machines (made once by hand: boot tpl-NAME, install, /admin/checkpoint). Frozen.
+const TEMPLATES = ["python"];
 
 function newId(): string {
 	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
@@ -71,8 +73,15 @@ export default {
 				const no = await takeMachine(env, clientIp(request));
 				if (no) return limited(no);
 				const id = newId();
+				// ?tpl=python: start as a copy of a pre-built machine (a fork of its head: no data copied).
+				const tpl = url.searchParams.get("tpl");
+				if (tpl) {
+					if (!TEMPLATES.includes(tpl)) throw new HttpError(404, `no template ${tpl}; there is ${TEMPLATES.join(", ")}`);
+					await forkHead(env.BUCKET, `tpl-${tpl}`, id);
+				}
 				await vm(id).mint(id);
-				return Response.redirect(new URL(`/m/${id}${url.search}`, url).toString(), 302);
+				const rest = new URLSearchParams(url.search); rest.delete("tpl");
+				return Response.redirect(new URL(`/m/${id}${rest.size ? "?" + rest : ""}`, url).toString(), 302);
 			}
 			const pub = url.pathname.match(/^\/m\/([^/]+)(?:\/(ws|info|save|fork))?$/);
 			if (pub) {

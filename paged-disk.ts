@@ -737,6 +737,8 @@ export class PagedDisk implements BlockDevice {
 
 	get ovlBytes() { return this.#dirty.size * BLOCK; }
 	get folding() { return this.#folding !== null; }
+	get mappedPages() { return this.#map.size; }
+	get gen() { return Math.max(0, ...this.#gens.keys()); }
 }
 
 export interface FoldResult { gen: number; blocks: number; pages: number; uploaded: number; bytes: number; ms: number; head: Head }
