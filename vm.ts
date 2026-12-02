@@ -18,6 +18,7 @@ if (!("location" in globalThis)) {
 }
 
 export interface Env extends LimitEnv {
+	SWARM: DurableObjectNamespace<import("./swarm").Swarm>;
 	VM: DurableObjectNamespace<Vm>;
 	BUCKET: R2Bucket;
 	ASSETS: Fetcher;

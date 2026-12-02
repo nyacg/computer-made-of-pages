@@ -19,16 +19,18 @@
 //   POST /admin/fork?from=&to=    checkpoint `from`, then point `to` at the same R2 data
 import { forkHead, type MissMode } from "./paged-disk";
 import { Vm, type Env } from "./vm";
-import { peekLimits, takeMachine } from "./limits";
+import { peekLimits, takeMachine, takeSwarm } from "./limits";
+import type { Swarm } from "./swarm";
 
 export { Vm, Session } from "./vm";
 export { Limits } from "./limits";
+export { Swarm } from "./swarm";
 
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v, null, 2), { status, headers: { "content-type": "application/json" } });
 const MACHINE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const PUBLIC_ID = /^[a-z0-9]{20}$/;
 // Pre-built machines (made once by hand: boot tpl-NAME, install, /admin/checkpoint). Frozen.
-const TEMPLATES = ["python"];
+const TEMPLATES = ["python", "site"];
 
 function newId(): string {
 	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
@@ -80,6 +82,23 @@ export default {
 			const page = (name: string) => env.ASSETS.fetch(new URL(`/${name}`, url));
 			if (url.pathname === "/") return page("landing.html");
 			if (url.pathname === "/compare.json") return page("compare.json");
+			// Swarms: /swarm (the page), POST /swarm/new {brief}, /swarm/RUN (the page), /swarm/RUN/state
+			if (url.pathname === "/swarm" || /^\/swarm\/[a-z0-9]{16}$/.test(url.pathname)) return page("swarm.html");
+			if (url.pathname === "/swarm/new" && request.method === "POST") {
+				const brief = String(((await request.json().catch(() => ({}))) as { brief?: string }).brief ?? "").trim().slice(0, 300);
+				if (brief.length < 4) throw new HttpError(400, "describe the website in a few words");
+				const no = await takeSwarm(env, clientIp(request));
+				if (no) throw new HttpError(429, no);
+				const run = newId().slice(0, 16);
+				await (env.SWARM.getByName(run) as unknown as DurableObjectStub<Swarm>).start(run, brief, 6);
+				return json({ run });
+			}
+			const sw = url.pathname.match(/^\/swarm\/([a-z0-9]{16})\/state$/);
+			if (sw) {
+				const st = await (env.SWARM.getByName(sw[1]) as unknown as DurableObjectStub<Swarm>).state();
+				if (!st) return json({ error: "no such swarm" }, 404);
+				return json({ ...st, nodes: st.nodes.map(({ md, css, ...n }) => n) });
+			}
 			// ?run=CMD rides along: the terminal types it once the machine is up.
 			if (url.pathname === "/new") {
 				const no = await takeMachine(env, clientIp(request));

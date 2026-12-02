@@ -41,6 +41,9 @@ export interface LimitEnv {
 	MACHINES_PER_DAY?: string;
 	AI_CALLS_PER_DAY?: string;
 	AI_CALLS_TOTAL?: string;
+	SWARMS_PER_IP_HOUR?: string;
+	SWARMS_PER_IP_DAY?: string;
+	SWARMS_PER_DAY?: string;
 }
 
 const num = (v: string | undefined, d: number) => (v !== undefined && v !== "" && !Number.isNaN(Number(v)) ? Number(v) : d);
@@ -76,6 +79,18 @@ export async function takeMachine(env: LimitEnv, ip: string): Promise<string | n
 	}
 	const all = await stub(env, "global").take(l.global);
 	if (!all.ok) return `This experiment has handed out its ${all.max} computers for today. Try again tomorrow.`;
+	return null;
+}
+
+/** One swarm run for this IP (each run makes ~10 machines and ~12 model calls). */
+export async function takeSwarm(env: LimitEnv, ip: string): Promise<string | null> {
+	const mine = await stub(env, `ip:${ip}`).take([
+		{ name: "swarms-hour", max: num(env.SWARMS_PER_IP_HOUR, 3), windowMs: HOUR },
+		{ name: "swarms-day", max: num(env.SWARMS_PER_IP_DAY, 10), windowMs: DAY },
+	]);
+	if (!mine.ok) return `You've started ${mine.max} swarms ${mine.limit === "swarms-hour" ? "this hour" : "today"}. Watch the ones you have, or come back later.`;
+	const all = await stub(env, "global").take([{ name: "swarms-day", max: num(env.SWARMS_PER_DAY, 300), windowMs: DAY }]);
+	if (!all.ok) return `This experiment has run its ${all.max} swarms for today. Try again tomorrow.`;
 	return null;
 }
 

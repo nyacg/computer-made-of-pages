@@ -9,8 +9,8 @@
   "workers_dev": true,
   "define": { "import.meta.url": "\"file:///unkernel/index.js\"" },
   "rules": [{ "type": "CompiledWasm", "globs": ["**/*.wasm"], "fallthrough": true }],
-  "durable_objects": { "bindings": [{ "name": "VM", "class_name": "Vm" }, { "name": "LIMITS", "class_name": "Limits" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Vm"] }, { "tag": "v2", "new_sqlite_classes": ["Limits"] }],
+  "durable_objects": { "bindings": [{ "name": "VM", "class_name": "Vm" }, { "name": "LIMITS", "class_name": "Limits" }, { "name": "SWARM", "class_name": "Swarm" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Vm"] }, { "tag": "v2", "new_sqlite_classes": ["Limits"] }, { "tag": "v3", "new_sqlite_classes": ["Swarm"] }],
   "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "pagedb" }],
   "ai": { "binding": "AI" },
   "assets": { "directory": "assets", "binding": "ASSETS", "run_worker_first": true, "html_handling": "none" },
@@ -30,7 +30,10 @@
     "MACHINES_PER_IP_DAY": "20",
     "MACHINES_PER_DAY": "1000",
     "AI_CALLS_PER_DAY": "3000",
-    "AI_CALLS_TOTAL": "20000"
+    "AI_CALLS_TOTAL": "20000",
+    "SWARMS_PER_IP_HOUR": "3",
+    "SWARMS_PER_IP_DAY": "10",
+    "SWARMS_PER_DAY": "300"
   },
   // The guest's CPU (an interpreter running aarch64 code) all lands in the request driving it.
   "limits": { "cpu_ms": 300000 },
