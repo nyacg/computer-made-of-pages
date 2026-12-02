@@ -39,6 +39,7 @@
   .np .n-ctarow { display: flex; align-items: center; gap: 22px; flex-wrap: wrap; }
   .np .n-cta { display: inline-flex; align-items: center; gap: 10px; background: var(--acc); color: #1b1305; font-weight: 700; font-size: 18px; padding: 14px 22px; border-radius: 10px; text-decoration: none; animation: npulse 2.4s infinite; }
   .np .n-cta:hover { transform: translateY(-1px); }
+  .np .n-cta2 { background: transparent; color: var(--acc); border: 1px solid var(--acc); animation: none; font-size: 15px; padding: 12px 16px; }
   @keyframes npulse { 0% { box-shadow: 0 0 0 0 rgba(255,180,84,.45); } 70% { box-shadow: 0 0 0 16px rgba(255,180,84,0); } 100% { box-shadow: 0 0 0 0 rgba(255,180,84,0); } }
   .np .n-fine { color: var(--dim); font-size: 13px; margin-top: 12px; }
   .np .n-boot { background: #08090b; border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin: 32px 0 0; min-height: 190px; font-size: 13px; color: #b9b6a8; white-space: pre-wrap; }
@@ -57,7 +58,7 @@
   .np .n-spec div { padding: 9px 14px; border-bottom: 1px solid var(--line); }
   .np .n-spec div:nth-child(odd) { color: var(--dim); background: var(--panel); }
   .np .n-spec div:nth-last-child(-n+2) { border-bottom: 0; }
-  .np .n-tricks { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .np .n-tricks { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
   .np .n-trick { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
   .np .n-trick b { color: var(--acc); display: block; margin-bottom: 4px; }
   .np .n-trick p { margin: 0; color: var(--dim); font-size: 13px; }
@@ -257,6 +258,8 @@
   <p class="n-lede">A real Linux machine (aarch64 Alpine) running inside <b>one Cloudflare Durable Object</b>. Its 100 GB disk is a pile of <b>64 KiB pages in R2</b>, and the object is only a cache in front of them.</p>
   <div class="n-ctarow">
     <a class="n-cta" href="/new">▶ boot me a computer</a>
+    <a class="n-cta n-cta2" href="/new?tpl=python">▶ python computer</a>
+    <a class="n-cta n-cta2" href="/swarm">▶ release a swarm</a>
     <button id="page" class="pg" aria-label="A 64 KiB page. Please don't take it."><svg viewBox="0 0 54 54"><circle cx="19" cy="22" r="5" fill="#f6e3bd" stroke="#1d1614" stroke-width="2.5"/><circle cx="35" cy="22" r="5" fill="#f6e3bd" stroke="#1d1614" stroke-width="2.5"/><circle class="pp" cx="20" cy="23" r="2.2" fill="#1d1614"/><circle class="pp" cx="36" cy="23" r="2.2" fill="#1d1614"/><path d="M19 34 q8 7 16 0" fill="none" stroke="#1d1614" stroke-width="3" stroke-linecap="round"/><circle cx="13" cy="32" r="3" fill="#ee5a8f" opacity=".7"/><circle cx="41" cy="32" r="3" fill="#ee5a8f" opacity=".7"/></svg><small>don't take this page</small></button>
   </div>
   <div class="n-fine">You get a random URL. That URL is the only key: no account, no password. Bookmark it.</div>
@@ -283,6 +286,16 @@
     <li><b>Disk, not memory.</b> The fork boots its own kernel. Running programs aren't copied, and the two machines diverge from there.</li>
   </ul>
 
+  <h2>a swarm of computers</h2>
+  <p class="n-legend" style="margin-top:0">Forking is what makes a swarm cheap. Give <a href="/swarm">/swarm</a> a brief and six agents each get their own Linux machine, forked from a template with Python and a tiny site build. Each designs a website in a different direction, builds it with <code>python3 build.py</code> and serves it on its own preview URL. A judge scores them, the best two are forked while they run, and their children improve on the critique.</p>
+  <div class="n-spec">
+    <div>one run</div><div>10 machines, 21 model calls, about 5 minutes</div>
+    <div>machine time</div><div>23 minutes ≈ $0.002 (idle machines cost nothing)</div>
+    <div>disk copied</div><div>0 bytes: every fork shares the template's pages</div>
+    <div>elsewhere</div><div>10 sandboxes, each with its own copy of the environment: ≈ $0.04 on E2B or Archil for the same minutes, with concurrency caps</div>
+  </div>
+  <p class="n-legend"><a href="/swarm">▶ release a swarm</a> · or type <code>swarm a website for …</code> into the computer on the other side of the page with a face</p>
+
   <h2>spec sheet</h2>
   <div class="n-spec">
     <div>cpu</div><div>aarch64, interpreted by kwemu (Zig → wasm) inside a JS isolate. Charmingly slow.</div>
@@ -303,6 +316,7 @@
   <div class="n-tricks">
     <div class="n-trick"><b>save to R2</b><p>Writes go to the object's SQLite first. Save folds them into R2 as a new generation of pages.</p></div>
     <div class="n-trick"><b>fork</b><p>A copy of the machine's disk, taken while it runs, that boots in a new tab. Zero bytes copied: it shares every page and gets its own map. Both keep running.</p></div>
+    <div class="n-trick"><b>serve a website</b><p>Run a server on port 8080 and press <b>web ↗</b>: it gets a public URL that doesn't reveal the machine's key. <code>/new?tpl=python</code> starts with Python installed.</p></div>
     <div class="n-trick"><b>immortal-ish</b><p>The machine is its pages in R2. The object can be wiped, evicted or moved, and the machine comes back.</p></div>
   </div>
   <p class="n-try">Things to type: <code>agent "…"</code> <code>apk add python3</code> <code>wget -qO- https://example.com</code> <code>df -h /data</code> <code>dd if=/dev/urandom of=big bs=1M count=8</code> <code>vi hello.txt</code> <code>top</code></p>
@@ -400,6 +414,13 @@
         <li><b>One instant, no pause.</b> The guest writes on the host's own thread, so the disk is read in one synchronous step: a power cut at that moment, which ext4's journal handles. 53 ms in production.</li>
         <li><b>Disk, not memory.</b> The fork boots its own kernel and the two diverge from there.</li>
       </ul>
+    </section>
+
+    <section class="sheet" id="swarmsheet">
+      <span class="tag">swarm</span>
+      <h2>a swarm of computers</h2>
+      <p>Six agents, six forked Linux machines, six websites, each built with <code>python3 build.py</code> and served from its own machine. A judge scores them; the best two are forked while they run and improved. One run: 10 machines, about 5 minutes, about <b>$0.002</b> of machine time, <b>0 bytes</b> of disk copied.</p>
+      <p><a href="/swarm">▶ release a swarm</a>, or type <code>swarm a website for …</code> into the computer up top.</p>
     </section>
 
     <section class="sheet" id="ask">
@@ -806,7 +827,7 @@ addEventListener("wheel", e => { if (awake && scrollY < innerHeight * .2) boost 
 
 /* ===================== the computer's screen: type into it ===================== */
 let typed = "", bootDone = false, ghostI = 0;
-const GHOSTS = ['agent "make a cowsay in python and run it"', "apk add python3 && python3", 'agent "write a haiku about R2 to haiku.txt"', "uname -a; df -h /data", "moo"];
+const GHOSTS = ['agent "make a cowsay in python and run it"', "swarm a website for a night bakery in Lisbon", "apk add python3 && python3", 'agent "write a haiku about R2 to haiku.txt"', "uname -a; df -h /data", "moo"];
 const BOOT = [
   ["k", "[    0.000000] "], ["", "Booting Linux on physical CPU 0x0 (wasm32)\n"],
   ["k", "[    0.000000] "], ["", "kwblk: wdb: 102400 MiB (pages in R2)\n"],
@@ -837,6 +858,14 @@ function bootScreen() {
     setTimeout(type, reduce ? 0 : text[ci2 - 1] === "\n" ? 120 : cls === "ok" ? 50 : 7);
   })();
 }
+async function swarm(brief) {
+  toast(`releasing a swarm: ${brief}`);
+  try {
+    const r = await (await fetch("/swarm/new", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ brief }) })).json();
+    if (!r.run) throw new Error(r.error || "couldn't start");
+    location.href = "/swarm/" + r.run;
+  } catch (err) { toast(err.message, 5000); }
+}
 function launch(cmd) {
   toast(cmd ? `booting a computer to run: ${cmd}` : "booting you a computer…");
   Sound.noise(.8, 300, 3000, .2);
@@ -848,6 +877,7 @@ addEventListener("keydown", e => {
   if (e.target.closest && e.target.closest("input, textarea")) return;
   if (e.key === "Enter") {
     const cmd = typed.trim();
+    if (/^swarm\s+\S/.test(cmd)) { swarm(cmd.replace(/^swarm\s+/, "")); e.preventDefault(); return; }
     if (cmd === "moo") { typed = ""; renderScreen(); Sound.moo(); toast("moo. (the computer is fine.)"); return; }
     if (cmd === "clear") { typed = ""; bootHTML = ""; renderScreen(); return; }
     launch(cmd); e.preventDefault(); return;

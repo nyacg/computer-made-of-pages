@@ -87,7 +87,7 @@ export default {
 			if (url.pathname === "/swarm/new" && request.method === "POST") {
 				const brief = String(((await request.json().catch(() => ({}))) as { brief?: string }).brief ?? "").trim().slice(0, 300);
 				if (brief.length < 4) throw new HttpError(400, "describe the website in a few words");
-				const no = await takeSwarm(env, clientIp(request));
+				const no = authorized(request, url, env) ? null : await takeSwarm(env, clientIp(request));
 				if (no) throw new HttpError(429, no);
 				const run = newId().slice(0, 16);
 				await (env.SWARM.getByName(run) as unknown as DurableObjectStub<Swarm>).start(run, brief, 6);
