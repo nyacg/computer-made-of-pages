@@ -390,7 +390,8 @@ export class Vm extends DurableObject<Env> {
 				return { status: 502, headers: [["content-type", "text/plain; charset=utf-8"]], body: new TextEncoder().encode(msg).buffer as ArrayBuffer };
 			}
 			// The guest only runs while a request drives it: wait by driving, or the server never starts.
-			for (let i = 0; i < 40; i++) {
+			// ~40 s: workerd's first start in a fresh fork pages its binary in from R2 (~20 s).
+			for (let i = 0; i < 80; i++) {
 				await this.#drive(disk, new Promise(r => setTimeout(r, 500)));
 				try { return await ask(); } catch {}
 			}

@@ -30,7 +30,7 @@ const json = (v: unknown, status = 200) => new Response(JSON.stringify(v, null, 
 const MACHINE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const PUBLIC_ID = /^[a-z0-9]{20}$/;
 // Pre-built machines (made once by hand: boot tpl-NAME, install, /admin/checkpoint). Frozen.
-const TEMPLATES = ["python", "site"];
+const TEMPLATES = ["python", "site", "workerd"];
 
 function newId(): string {
 	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
