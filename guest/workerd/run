@@ -1,0 +1,5 @@
+#!/bin/sh
+# Start workerd (a glibc build) through Debian's loader, on Alpine.
+mkdir -p /root/do/data
+cd /root/do
+exec /opt/glibc/ld-linux-aarch64.so.1 --library-path /opt/glibc /opt/workerd/workerd serve "$@" /root/do/config.capnp

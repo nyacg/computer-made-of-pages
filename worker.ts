@@ -182,6 +182,12 @@ export default {
 				case "/admin/limits": return json(await peekLimits(env));
 				case "/admin/fold": { const m = machineParam(url); return json(await vm(m).fold(m)); }
 				case "/admin/evict": { const m = machineParam(url); return json(await vm(m).evict(m, url.searchParams.has("edge"))); }
+				// ?id= is the object's hex id (from the Cloudflare API's object list): tidies machines whose names aren't known.
+				case "/admin/tidy": {
+					const id = url.searchParams.get("id");
+					const stub = (id ? env.VM.get(env.VM.idFromString(id)) : env.VM.getByName(machineParam(url))) as unknown as DurableObjectStub<Vm>;
+					return json(await stub.tidy());
+				}
 				case "/admin/stop": { const m = machineParam(url); return json(await vm(m).stop(m)); }
 				case "/admin/checkpoint": { const m = machineParam(url); return json(await vm(m).checkpoint(m)); }
 				case "/admin/reset": { const m = machineParam(url); return json(await vm(m).reset(m)); }

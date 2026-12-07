@@ -32,6 +32,7 @@ export interface Env extends LimitEnv {
 	BASE_ID?: string;
 	CRON_MIN_INTERVAL_S?: string;
 	CRON_MAX_UNATTENDED?: string;
+	TIDY_AFTER_MIN?: string;
 	AI: Ai;
 }
 
@@ -208,6 +209,8 @@ export class Vm extends DurableObject<Env> {
 		this.#lastUse = Date.now();
 		this.#checkStorage();
 		const disk = await this.#openDisk(m);
+		// Every use pushes the tidy back; the alarm is moved lazily (alarm() reschedules).
+		this.ctx.storage.kv.put("tidyAt", Date.now() + this.#tidyMs);
 		if (this.#guest) return { vm: await this.#guest, disk };
 		const boot = (this.#guest = this.#start(disk).catch(e => {
 			this.#guest = undefined;
@@ -215,6 +218,7 @@ export class Vm extends DurableObject<Env> {
 			throw e;
 		}));
 		const vm = await boot;
+		await this.#schedule();
 		this.#cronSoon(disk, true);
 		return { vm, disk, booted: this.#boot };
 	}
@@ -499,13 +503,42 @@ export class Vm extends DurableObject<Env> {
 		// Cron pauses after CRON_MAX_UNATTENDED runs with no one using the machine; a visit resumes it.
 		const paused = (kv.get<number>("cronUnattended") ?? 0) >= this.#cronMax;
 		const next = entries.length && !paused ? nextRun(entries, Date.now(), (kv.get<number>("cronLastRun") ?? 0) + gap) : null;
-		if (!next) {
-			kv.delete("cronNext");
-			await this.ctx.storage.deleteAlarm();
-			return;
+		if (next) kv.put("cronNext", next);
+		else kv.delete("cronNext");
+		await this.#schedule();
+	}
+
+	/** One alarm serves both cron and the idle tidy: set it for whichever is due first. */
+	async #schedule() {
+		const kv = this.ctx.storage.kv;
+		const at = Math.min(kv.get<{ at: number }>("cronNext")?.at ?? Infinity, kv.get<number>("tidyAt") ?? Infinity);
+		const cur = await this.ctx.storage.getAlarm();
+		if (at === Infinity) { if (cur !== null) await this.ctx.storage.deleteAlarm(); }
+		else if (cur !== at) await this.ctx.storage.setAlarm(at);
+	}
+
+	get #tidyMs() { return Number(this.env.TIDY_AFTER_MIN ?? 60) * 60_000; }
+
+	/**
+	 * A machine nobody has used for TIDY_AFTER_MIN: fold its unsaved writes into R2, then drop its
+	 * page cache (up to PCACHE_PAGES x 64 KiB of SQLite, every page of which is also in R2). The
+	 * next boot refills it from the edge cache or R2. Cron, agent history and the id stay.
+	 */
+	async tidy(): Promise<{ machine?: string; skipped?: string; folded?: boolean; pcachePages?: number; bytesBefore: number; bytesAfter: number }> {
+		const kv = this.ctx.storage.kv, sql = this.ctx.storage.sql;
+		const bytesBefore = sql.databaseSize;
+		const m = kv.get<string>("machine");
+		if (!m) { kv.delete("tidyAt"); return { skipped: "no machine", bytesBefore, bytesAfter: bytesBefore }; }
+		if (this.#guest || this.#sessions.size) {
+			kv.put("tidyAt", Date.now() + this.#tidyMs);
+			return { machine: m, skipped: "running", bytesBefore, bytesAfter: bytesBefore };
 		}
-		kv.put("cronNext", next);
-		if ((await this.ctx.storage.getAlarm()) !== next.at) await this.ctx.storage.setAlarm(next.at);
+		const disk = await this.#openDisk(m);
+		const pcachePages = disk.info().pcachePages;
+		const folded = disk.ovlBytes > 0 && !!(await disk.fold());
+		disk.evictCache();
+		kv.delete("tidyAt");
+		return { machine: m, folded, pcachePages, bytesBefore, bytesAfter: sql.databaseSize };
 	}
 
 	get #cronMax() { return Number(this.env.CRON_MAX_UNATTENDED ?? 20); }
@@ -529,8 +562,17 @@ export class Vm extends DurableObject<Env> {
 	async alarm() {
 		const kv = this.ctx.storage.kv;
 		const m = kv.get<string>("machine"), next = kv.get<{ at: number; cmds: string[] }>("cronNext");
-		if (!m || !next) { if (!this.#guest) this.#maybeFold(); return; }
-		if (Date.now() < next.at - 2000) { await this.ctx.storage.setAlarm(next.at); return; }
+		if (m && next && Date.now() >= next.at - 2000) await this.#cron(m, next);
+		const tidyAt = kv.get<number>("tidyAt");
+		if (tidyAt && Date.now() >= tidyAt - 2000) {
+			const t = await this.tidy();
+			if (!t.skipped) console.log(`[tidy] ${t.machine}: ${t.pcachePages} cached pages dropped, ${t.bytesBefore} -> ${t.bytesAfter} bytes`);
+		}
+		await this.#schedule();
+	}
+
+	async #cron(m: string, next: { at: number; cmds: string[] }) {
+		const kv = this.ctx.storage.kv;
 		if ((kv.get<number>("cronUnattended") ?? 0) >= this.#cronMax) {
 			console.log(`[cron] ${m}: ${this.#cronMax} runs with no visit; paused until someone uses the machine`);
 			kv.delete("cronNext");

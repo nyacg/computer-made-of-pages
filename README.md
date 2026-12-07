@@ -85,6 +85,14 @@ to `/var/log/cron.log`), re-reads the crontab, and stops the machine if nobody w
   doesn't advance while the boot computes) and drifts. The host sets it with `date -s` at boot, at
   each crontab read, and before each job. Measured: jobs saw 06:04:00 and 06:09:00 exactly.
 
+## Tidy, for a machine nobody uses
+
+A machine's page cache (up to `PCACHE_PAGES` x 64 KiB in its SQLite) is a copy of pages that are
+also in R2. An hour after a machine was last used (`TIDY_AFTER_MIN`), the same alarm that serves
+cron folds any unsaved writes into R2 and drops the cache. The next boot refills it: 1 s from the
+edge cache, about 10 s from R2. Cron, agent history and the id stay. `/admin/tidy?id=<object id>`
+does it now, for any machine. The first sweep took 585 machines from 30.4 GB of SQLite to 0.07 GB.
+
 ## Limits (a public link costs money)
 
 `limits.ts` keeps fixed-window counters in a `Limits` Durable Object: one object per IP and one global. All limits are vars in `wrangler.jsonc`; `/admin/limits` shows the global counts.
