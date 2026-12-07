@@ -85,6 +85,41 @@ to `/var/log/cron.log`), re-reads the crontab, and stops the machine if nobody w
   doesn't advance while the boot computes) and drifts. The host sets it with `date -s` at boot, at
   each crontab read, and before each job. Measured: jobs saw 06:04:00 and 06:09:00 exactly.
 
+## A Durable Object inside a Durable Object (`/new?tpl=workerd`)
+
+The `workerd` template is Alpine with Cloudflare's own runtime, [workerd](https://github.com/cloudflare/workerd),
+installed. Port 8080 serves a counter Durable Object whose SQLite lives on the machine's disk
+(`guest/workerd/`). Press **web ↗** and each request runs through all of these:
+
+1. the Worker;
+2. the machine's Durable Object;
+3. Linux in wasm;
+4. workerd (aarch64, interpreted);
+5. the inner Durable Object.
+
+`?name=` picks another instance of the inner object.
+
+- **glibc on Alpine:**
+  - workerd's linux-arm64 build needs glibc 2.27 or later (`libc`, `libm`, `libdl`, `libpthread`, `librt`).
+  - `/root/do/run` starts it through Debian 13's `ld-linux-aarch64.so.1 --library-path /opt/glibc`, with no gcompat.
+  - The guest has no IPv6, so the socket listens on `0.0.0.0:8080`, not `*:8080`.
+- **Memory:**
+  - workerd's binary is 159 MB, more than the 64 MiB guest, but the MMU pages it in from disk as it's used.
+  - workerd peaks at 32–35 MB RSS, leaving about 31 MiB available.
+- **Start:**
+  - Locally under Node, interpreter only: about 0.1 s.
+  - In production, about 17 s on a fresh machine, paging in about 71 MB of the binary, 40 MB of it from R2.
+  - The first request through a fork's preview URL takes 18–21 s, because it boots the machine, then workerd. After that, requests take 0.14–0.4 s.
+- **Restart:** `/root/serve.sh` runs workerd, so the preview proxy starts it again once the machine has slept. The count survived a stop and a cold boot (5 s).
+- **Fork:** forking the machine forks the inner Durable Object.
+  - Measured: a fork taken at visit #4 continued at #5 and #6.
+  - Meanwhile the original went on to #7.
+  - Each went on from the shared state independently.
+- **Making the template:**
+  - `guest/workerd/setup.sh tpl-workerd` (needs `VMTOKEN`) writes the files through `/exec` and runs `install.sh`, which downloads workerd from GitHub releases. Then empty `/root/do/data` and call `/admin/checkpoint?m=tpl-workerd`.
+  - The glibc files go up from the host, in 48 KB pieces because a command is at most 64 KB. `unxz` of Debian's `data.tar.xz` inside the Durable Object pushed it over 128 MB and reset it. The same command was fine in a 64 MiB guest under Node.
+  - `install.sh` works on its own on any aarch64 Alpine, fetching the `.deb` itself.
+
 ## Tidy, for a machine nobody uses
 
 A machine's page cache (up to `PCACHE_PAGES` x 64 KiB in its SQLite) is a copy of pages that are
@@ -129,6 +164,7 @@ Open problem: occasionally the guest spins without yielding and the object stops
 - `paged-disk.test.ts`: random I/O against a reference array, with folds, evictions, reopen, restore from R2, fork, a fold racing a write.
 - `vm.ts`: the `Vm` object (boot, exec, pty sessions, folds run after the request that filled the overlay), after computerplease's `src/tenant.ts`. No alarms while a guest runs: an alarm invocation can become the request that last woke the kernel.
 - `base.ts`: the base from the kernel's data-disk template.
+- `guest/workerd/`: the workerd template's guest files (`config.capnp`, `counter.js`, `run`, `serve.sh`, `install.sh`) and `setup.sh`, which builds a template machine.
 - `worker.ts`: routes and the terminal's WebSocket bridge. `assets/terminal.html`: the terminal.
 - `assets/landing.html`: the landing page, with no build step. It opens as a grey corporate page ("PageCorp®") with one odd thing on it, a 64 KiB page. Taking the page melts the cover into a WebGL world with a synthesized soundtrack. Text typed into the walking computer runs on a new machine (`/new?run=`). Escape returns to the grey page, and `?awake` skips it. After psychoscript.com.
 - `assets/compare.json`: the comparison with computerplease, E2B, Daytona and others (list prices, 2026-12-01).

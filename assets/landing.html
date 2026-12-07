@@ -322,6 +322,7 @@
     <div class="n-trick"><b>serve a website</b><p>Run a server on port 8080 and press <b>web ↗</b>: it gets a public URL that doesn't reveal the machine's key. <code>/new?tpl=python</code> starts with Python installed.</p></div>
     <div class="n-trick"><b>cron that sleeps</b><p><code>crontab -e</code> works. The machine sleeps between jobs; an alarm wakes it on time, runs the job, and puts it back. It pauses after 20 runs nobody looked at, and resumes when you come back.</p></div>
     <div class="n-trick"><b>immortal-ish</b><p>The machine is its pages in R2. The object can be wiped, evicted or moved, and the machine comes back.</p></div>
+    <div class="n-trick"><b>a durable object inside a durable object</b><p><a href="/new?tpl=workerd">/new?tpl=workerd</a> has Cloudflare's own runtime, workerd, running a counter Durable Object on port 8080. Press <b>web ↗</b>: each visit goes Worker → machine's object → Linux → workerd → inner object. Fork the machine and you fork the inner object too.</p></div>
   </div>
   <p class="n-try">Things to type: <code>agent "…"</code> <code>apk add python3</code> <code>wget -qO- https://example.com</code> <code>df -h /data</code> <code>dd if=/dev/urandom of=big bs=1M count=8</code> <code>vi hello.txt</code> <code>top</code></p>
 
