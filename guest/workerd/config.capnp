@@ -6,7 +6,7 @@ const config :Workerd.Config = (
     (name = "main", worker = .counter),
     (name = "do-disk", disk = (path = "/root/do/data", writable = true)),
   ],
-  sockets = [ (name = "http", address = "*:8080", http = (), service = "main") ],
+  sockets = [ (name = "http", address = "0.0.0.0:8080", http = (), service = "main") ],
 );
 
 const counter :Workerd.Worker = (
