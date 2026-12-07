@@ -44,6 +44,18 @@ function machineParam(url: URL, name = "m"): string {
 	return m;
 }
 
+// A reset object (memory or storage timeout) comes back fresh; its state is in SQLite and R2.
+// Rebooting a machine soon after it stopped can briefly hold two guests in one isolate.
+async function retry<T>(fn: () => Promise<T>): Promise<T> {
+	for (let attempt = 1; ; attempt++) {
+		try { return await fn(); } catch (e) {
+			// Not a CPU-limit reset: that is a guest that spun (see README), and would spin again.
+			if (attempt >= 3 || !/exceeded its memory limit|storage operation exceeded timeout|object was reset/.test(String((e as Error)?.message))) throw e;
+			console.log(`[retry] ${(e as Error).message}`);
+		}
+	}
+}
+
 const previews = new Map<string, string>();
 async function previewTarget(env: Env, pid: string): Promise<string | null> {
 	let id = previews.get(pid);
@@ -121,7 +133,7 @@ export default {
 				const id = await previewTarget(env, pv[1]);
 				if (!id) return notFound();
 				const body = request.method === "GET" || request.method === "HEAD" ? null : await request.arrayBuffer();
-				const r = await vm(id).proxy(id, pv[2] + url.search, request.method, [...request.headers].filter(([k]) => /^(accept|accept-language|content-type|cookie|user-agent)$/i.test(k)) as [string, string][], body);
+				const r = await retry(() => vm(id).proxy(id, pv[2] + url.search, request.method, [...request.headers].filter(([k]) => !/^(cf-|x-forwarded-|x-real-ip$|cdn-loop$|host$|connection$|keep-alive$|upgrade$|te$|transfer-encoding$|content-length$|accept-encoding$)/i.test(k)) as [string, string][], body));
 				const h = new Headers(r.headers); h.set("x-served-by", "a computer made of pages"); h.set("cache-control", "no-store");
 				return new Response(r.body, { status: r.status, headers: h });
 			}
@@ -158,16 +170,6 @@ export default {
 				}
 			}
 			if (!authorized(request, url, env)) return new Response("unauthorized\n", { status: 401 });
-			// A reset object (memory or CPU limit) comes back fresh; its state is in SQLite and R2.
-			const retry = async <T>(fn: () => Promise<T>): Promise<T> => {
-				for (let attempt = 1; ; attempt++) {
-					try { return await fn(); } catch (e) {
-						// Not a CPU-limit reset: that is a guest that spun (see README), and would spin again.
-						if (attempt >= 3 || !/exceeded its memory limit|storage operation exceeded timeout|object was reset/.test(String((e as Error)?.message))) throw e;
-						console.log(`[retry] ${(e as Error).message}`);
-					}
-				}
-			};
 			switch (url.pathname) {
 				// html_handling is off (wrangler.jsonc): otherwise assets redirects and drops ?token=.
 				case "/console": return page("terminal.html");

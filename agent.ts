@@ -53,12 +53,13 @@ const TOOLS = [
 	},
 ];
 
-const SYSTEM = (cwd: string) => [
+const SYSTEM = (cwd: string, about = "") => [
 	"You are `agent`, a concise coding agent inside the user's own small Linux computer.",
 	"The computer is Alpine Linux (aarch64, musl, BusyBox) running in a Cloudflare Durable Object via unkernel. It has 64 MiB of RAM and an interpreted CPU, so commands are slow: keep them small and avoid big builds.",
 	"Its 100 GB disk is stored as pages in R2 (only written pages exist). Outbound HTTP and HTTPS work (ports 80 and 443 only). `apk add` installs packages (python3, nodejs, git, curl...).",
 	"Use the tools to act on the machine: sh, read_file, write_file. They run as the user who launched you, in their current directory.",
 	"Do the task, check it works by running it, then reply in a few short plain-text lines (no Markdown headings). Your reply is printed in a terminal.",
+	...(about ? [about] : []),
 	`Current directory: ${cwd}`,
 ].join("\n");
 
@@ -75,6 +76,9 @@ function clip(text: string, limit = TOOL_OUTPUT) {
 
 export class Agent {
 	/** `budget` takes one model call from the whole experiment's budget: null, or why not. */
+	/** More for the system prompt: what this machine is reachable as (vm.ts sets it). */
+	about?: () => Promise<string>;
+
 	constructor(private kv: SyncKvStorage, private ai: Ai, private exec: GuestExec, private budget: () => Promise<string | null> = async () => null, private spent: (usage?: { completion_tokens?: number }) => Promise<void> = async () => {}, private model = MODEL) {}
 
 	async run(c: HostCommandContext): Promise<number> {
@@ -91,7 +95,7 @@ export class Agent {
 			if (limited) { await say(`agent: ${limited}\n`); return 1; }
 
 			const history = follow ? (this.kv.get<Msg[]>("agent:messages") ?? []) : [];
-			const messages: Msg[] = [{ role: "system", content: SYSTEM(c.cwd) }, ...history.filter(m => m.role !== "system"), { role: "user", content: prompt }];
+			const messages: Msg[] = [{ role: "system", content: SYSTEM(c.cwd, this.about ? await this.about().catch(() => "") : "") }, ...history.filter(m => m.role !== "system"), { role: "user", content: prompt }];
 			const t0 = Date.now();
 			let answer = "";
 			for (let turn = 0; turn < MAX_TURNS && !c.signal.aborted; turn++) {

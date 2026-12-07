@@ -116,6 +116,7 @@ ws.onmessage = ev => {
     first = false;
     term.write("\x1b[2m(you are root. the internet works: try \x1b[22mapk add python3\x1b[2m.)\x1b[0m\r\n");
     term.write("\x1b[2m(ask the computer: \x1b[22m\x1b[38;5;215magent \"make a cowsay in python and run it\"\x1b[39m\x1b[2m · agent -c to follow up)\x1b[0m\r\n");
+    term.write("\x1b[2m(give it endpoints: \x1b[22mhooks init\x1b[2m, then \x1b[22mhooks\x1b[2m shows its public URL. it sleeps between requests and wakes for one.)\x1b[0m\r\n");
   }
   term.write(new Uint8Array(ev.data));
 };

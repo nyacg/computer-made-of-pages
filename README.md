@@ -44,7 +44,7 @@ there. In production a fork took 53 ms in the object (1.3 s for the request) and
 ```sh
 npm install                                  # unkernel, wrangler, tsx
 gh release download v0.2.0-261127-3b71fa5 -R pithings/unkernel -p alpine.erofs -D assets
-node --import tsx --test paged-disk.test.ts  # the disk against a reference array
+node --import tsx --test paged-disk.test.ts hooks.test.ts  # the disk against a reference array; hooks
 echo ADMIN_TOKEN=local > .dev.vars && npx wrangler dev --local
 # deploy: set CLOUDFLARE_API_TOKEN, create an R2 bucket and name it in wrangler.jsonc
 # (r2_buckets; the live one is called "pagedb"), then:
@@ -84,6 +84,51 @@ to `/var/log/cron.log`), re-reads the crontab, and stops the machine if nobody w
 - The clock: the guest's time comes from the host at boot but starts ~2 s behind (Workers' clock
   doesn't advance while the boot computes) and drifts. The host sets it with `date -s` at boot, at
   each crontab read, and before each job. Measured: jobs saw 06:04:00 and 06:09:00 exactly.
+
+## Hooks: endpoints on a computer that sleeps (`/root/hooks`)
+
+Each machine has a public URL, `/p/<pid>/`.
+- The pid is a hash of the machine's id and the admin token, mapped to the machine in R2 (`vm/preview/<pid>`).
+- It doesn't reveal the machine's key: someone who has it can call the endpoints but can't open the terminal.
+- **web ↗** in the terminal, or `hooks` in the guest, prints it.
+
+`/root/hooks` routes requests to that URL (`hooks.ts`), one rule a line, first match wins:
+
+```
+# METHOD  PATH      ACTION
+GET       /hello    run echo "hello, it is $(date -u)"
+POST      /deploy   run cd /root/site && git pull && python3 build.py
+*         /api/*    port 3000 node /root/api.js
+*         /*        port 8080 python3 -m http.server 8080
+```
+
+**`run CMD`** runs CMD for each request, like CGI:
+- It runs as root in `/root`, with up to 60 s.
+- The request body is on stdin.
+- `REQUEST_METHOD`, `PATH_INFO`, `QUERY_STRING`, `CONTENT_TYPE` and the request's headers as `HTTP_*` are in the environment.
+- Stdout is the response, optionally after a CGI header block (`Status:`, `Content-Type:`, `Location:`).
+
+**`port N [CMD]`** forwards the request to `127.0.0.1:N`. If nothing listens there, it starts CMD in the background (logging to `/tmp/hook-N.log`) and waits up to 40 s.
+
+**Without `/root/hooks`**, everything goes to port 8080, started by `/root/serve.sh` if it exists (the earlier behaviour).
+
+A request boots the machine if it was asleep. So a hook is an endpoint, or a webhook (GitHub's `X-GitHub-Event` and signature headers come through), that costs nothing between calls.
+
+- **In the guest:**
+  - `hooks` shows the URL and the parsed rules, with errors by line number.
+  - `hooks init` writes an example.
+  - `hooks call [METHOD] /path [BODY]` sends a request through the same router. The public URL is a Cloudflare address, and Workers can't open sockets to those, so curl to it fails from inside.
+- **The agent:** its system prompt has the machine's URL and the format. Asked for "GET /roll returns a random dice roll as JSON", it wrote a script and the hook line, and the public URL answered with `application/json`.
+- **Measured:**
+
+  | | |
+  |---|---|
+  | Run hook, machine awake | 0.1–0.3 s |
+  | Machine asleep (boot, then run) | 2.5–6 s |
+  | Port hook that boots the machine and starts `python3 -m http.server` | 9.8 s, then 0.12 s |
+
+- **Retries:** stopping a machine and booting it straight away often reset the object for going over its memory limit (README "What broke": the old guest's memory isn't freed in time). `/p/` now retries those resets, as the admin routes do: 6 of 6 cold calls answered. A reset after a hook has run would run it twice; in practice they happen while the guest is being allocated.
+- **Anyone with the URL can call every hook.**
 
 ## A Durable Object inside a Durable Object (`/new?tpl=workerd`)
 
@@ -164,6 +209,7 @@ Open problem: occasionally the guest spins without yielding and the object stops
 - `paged-disk.test.ts`: random I/O against a reference array, with folds, evictions, reopen, restore from R2, fork, a fold racing a write.
 - `vm.ts`: the `Vm` object (boot, exec, pty sessions, folds run after the request that filled the overlay), after computerplease's `src/tenant.ts`. No alarms while a guest runs: an alarm invocation can become the request that last woke the kernel.
 - `base.ts`: the base from the kernel's data-disk template.
+- `hooks.ts`: parsing and matching `/root/hooks`, CGI environment and responses. No unkernel imports; `hooks.test.ts` tests it in node.
 - `guest/workerd/`: the workerd template's guest files (`config.capnp`, `counter.js`, `run`, `serve.sh`, `install.sh`) and `setup.sh`, which builds a template machine.
 - `worker.ts`: routes and the terminal's WebSocket bridge. `assets/terminal.html`: the terminal.
 - `assets/landing.html`: the landing page, with no build step. It opens as a grey corporate page ("PageCorp®") with one odd thing on it, a 64 KiB page. Taking the page melts the cover into a WebGL world with a synthesized soundtrack. Text typed into the walking computer runs on a new machine (`/new?run=`). Escape returns to the grey page, and `?awake` skips it. After psychoscript.com.

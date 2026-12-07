@@ -21,6 +21,7 @@
     "RAM_PAGES": "128",
     "PCACHE_PAGES": "4096",
     "GUEST_MIB": "64",
+    "PUBLIC_URL": "https://pagedb-vm-disk.do-pool-lab.workers.dev",
     // New machines' disk: a 100 GiB ext4 (mke2fs, lazy init; 165 non-zero pages in R2). Existing
     // machines keep the base they were made from.
     "BASE_ID": "kwdata100g-44a3d5986d5f",

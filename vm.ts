@@ -9,6 +9,7 @@ import kernelWasm from "unkernel/unkernel.wasm";
 import { baseById, ensureBase } from "./base";
 import { GuestNet } from "./net";
 import { Agent } from "./agent";
+import { DEFAULT_HOOKS, HOOKS_FILE, cgiEnv, cgiResponse, matchHook, parseHooks, type Hook } from "./hooks";
 import { nextRun, parseCrontab } from "./cron";
 import { spendAiTokens, takeAiCall, type LimitEnv } from "./limits";
 import type { HostCommandContext } from "unkernel/web";
@@ -29,6 +30,7 @@ export interface Env extends LimitEnv {
 	RAM_PAGES?: string;
 	PCACHE_PAGES?: string;
 	GUEST_MIB?: string;
+	PUBLIC_URL?: string;
 	BASE_ID?: string;
 	CRON_MIN_INTERVAL_S?: string;
 	CRON_MAX_UNATTENDED?: string;
@@ -60,6 +62,32 @@ async function acquireKernel(m: string) {
 function releaseKernel(holder: { m: string }) {
 	if (kernelHolder === holder) kernelHolder = null;
 }
+
+const HOOKS_HELP = `${HOOKS_FILE}, one rule a line:  METHOD  PATH  ACTION
+  GET       /hello   run echo hi                     a command per request: the body on stdin,
+                                                     REQUEST_METHOD PATH_INFO QUERY_STRING HTTP_* set,
+                                                     stdout is the response (CGI headers optional)
+  *         /api/*   port 3000 node api.js           forward to a server; start it if nothing listens
+METHOD: GET, GET,POST or *.  PATH: exact, or ending in * for a prefix.
+The computer sleeps when idle and boots for a request, so endpoints cost nothing between calls.
+Anyone with the URL can call them. From inside, test with: hooks call [METHOD] /path [BODY]
+`;
+const HOOKS_EXAMPLE = (url: string) => `# ${HOOKS_FILE}: what ${url} does. First matching line wins. \`hooks\` checks it.
+# METHOD  PATH      ACTION
+GET       /hello    run echo "hello from a computer made of pages. it is $(date -u)."
+GET       /env      run env | sort
+POST      /echo     run cat
+#POST     /deploy   run cd /root/site && git pull && python3 build.py
+#*        /*        port 8080 python3 -m http.server 8080
+`;
+const hooksPrompt = (url: string) => [
+	`This computer has a public URL: ${url} (anyone with it can call it). ${HOOKS_FILE} routes its requests, one rule a line, first match wins:`,
+	"  GET /hello run echo hi        (a command per request; body on stdin; REQUEST_METHOD, PATH_INFO, QUERY_STRING and HTTP_* headers in the environment; stdout is the response, with optional CGI headers like `Content-Type: text/html` and a blank line first)",
+	"  * /* port 8080 python3 -m http.server 8080        (forward to a server on that port, starting it with the command if nothing listens)",
+	`METHOD is GET, GET,POST or *; PATH is exact or ends in * for a prefix. Without ${HOOKS_FILE}, every request goes to port 8080 and /root/serve.sh is run to start a server there. The computer sleeps between requests and boots for one, so a server must be startable from its hook. \`hooks\` prints the URL and checks the file. The public URL is not reachable from inside this computer (Cloudflare addresses are blocked here): test with \`hooks call GET /path\` (or \`hooks call POST /path 'body'\`), which sends the request through the same router.`,
+].join("\n");
+const text = (status: number, body: string) => ({ status, headers: [["content-type", "text/plain; charset=utf-8"]] as [string, string][], body: new TextEncoder().encode(body).buffer as ArrayBuffer });
+const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
 const MODES: MissMode[] = ["prefill", "pump", "direct"];
 
@@ -93,6 +121,8 @@ export class Vm extends DurableObject<Env> {
 	#hostNeed?: { promise: Promise<void>; resolve: () => void };
 	#vm?: KernelInstance;
 	#agent?: Agent;
+	#hooks?: { at: number; exists: boolean; hooks: Hook[]; errors: string[] };
+	#starting = new Map<number, Promise<boolean>>();
 
 	/** Run `until` in this request, serving the guest's disk misses and starting host commands. */
 	async #drive<T>(disk: PagedDisk, until: Promise<T>): Promise<T> {
@@ -152,7 +182,67 @@ export class Vm extends DurableObject<Env> {
 			}
 		}, () => takeAiCall(this.env), u => spendAiTokens(this.env, u));
 		const agent = this.#agent;
-		return { agent: (c: HostCommandContext) => this.#hostCommand(() => agent.run(c)) };
+		agent.about = async () => hooksPrompt(await this.#publicUrl(disk.machine));
+		return {
+			agent: (c: HostCommandContext) => this.#hostCommand(() => agent.run(c)),
+			hooks: (c: HostCommandContext) => this.#hostCommand(() => this.#hooksCommand(c, disk)),
+		};
+	}
+
+	async #publicUrl(m: string) {
+		return `${(this.env.PUBLIC_URL ?? "https://pagedb-vm-disk.do-pool-lab.workers.dev").replace(/\/$/, "")}/p/${await this.previewId(m)}/`;
+	}
+
+	/** `hooks` in the guest: this machine's public URL and what /root/hooks does with it. */
+	async #hooksCommand(c: HostCommandContext, disk: PagedDisk): Promise<number> {
+		const writer = c.stdout.getWriter();
+		const say = (s: string) => writer.write(s).catch(() => {});
+		try {
+			const vm = this.#vm;
+			if (!vm) return 1;
+			const url = await this.#publicUrl(disk.machine);
+			if (c.args[0] === "init") {
+				const r = await this.#drive(disk, vm.exec("/bin/sh", ["-c", `test -e ${HOOKS_FILE} && echo exists || cat > ${HOOKS_FILE}`], { user: "root", input: HOOKS_EXAMPLE(url), timeout: 10_000 }));
+				await say(r.stdout.includes("exists") ? `${HOOKS_FILE} already exists.\n` : `wrote ${HOOKS_FILE}. try: curl ${url}hello\n`);
+				if (r.stdout.includes("exists")) return 1;
+			} else if (c.args[0] === "call") {
+				// The public URL is a Cloudflare address, which the guest's sockets can't reach: route the
+				// request here instead, through the same code as /p/.
+				const rest = c.args.slice(1);
+				const method = rest[0] && !rest[0].startsWith("/") ? rest.shift()!.toUpperCase() : "GET";
+				const path = rest.shift();
+				if (!path?.startsWith("/")) { await say("usage: hooks call [METHOD] /path [BODY]\n"); return 2; }
+				this.#hooks = undefined;
+				const body = rest.length ? new TextEncoder().encode(rest.join(" ")).buffer as ArrayBuffer : null;
+				const r = await this.proxy(disk.machine, path, method, body ? [["content-type", "text/plain"]] : [], body);
+				await say(`${r.status} ${r.headers.find(([k]) => /^content-type$/i.test(k))?.[1] ?? ""}\n${new TextDecoder().decode(r.body)}`);
+				return r.status < 400 ? 0 : 1;
+			} else if (c.args.length) {
+				await say(`usage: hooks                          show this computer's public URL and what it does
+       hooks init                     write an example ${HOOKS_FILE}
+       hooks call [METHOD] /path [BODY]   call it from inside (the public URL isn't reachable from here)
+`);
+				return c.args[0] === "-h" || c.args[0] === "--help" ? 0 : 2;
+			}
+			const file = await this.#readHooks(vm, disk, true);
+			await say(`public URL: ${url}\n\n`);
+			if (!file.exists) await say(`no ${HOOKS_FILE}: every request goes to port 8080${"\n"}  (if nothing listens there, /root/serve.sh is run to start it).${"\n"}\n`);
+			else {
+				await say(`${HOOKS_FILE} (first match wins):\n`);
+				for (const h of file.hooks) {
+					const m = h.methods === "*" ? "*" : h.methods.join(",");
+					const p = h.prefix ? (h.path === "/" ? "/*" : h.path + "/*") : h.path;
+					const a = h.action.kind === "run" ? `run ${h.action.cmd}` : `port ${h.action.port}${h.action.start ? ` (starts: ${h.action.start})` : ""}`;
+					await say(`  ${m.padEnd(9)} ${url.replace(/\/$/, "")}${p}  ->  ${a}\n`);
+				}
+				for (const e of file.errors) await say(`  error: ${e}\n`);
+				await say("\n");
+			}
+			await say(HOOKS_HELP);
+			return file.errors.length ? 1 : 0;
+		} finally {
+			writer.releaseLock();
+		}
 	}
 
 	/** A public machine exists once minted (by /new or a fork), or if it already holds a machine. */
@@ -370,34 +460,90 @@ export class Vm extends DurableObject<Env> {
 	}
 
 	/**
-	 * HTTP to a server in the guest (port 8080 by convention), for preview URLs. If nothing is
-	 * listening and /root/serve.sh exists, it is started first, so a site comes back after the
-	 * machine has slept.
+	 * A request to the machine's public URL (/p/<pid>/...), routed by /root/hooks (hooks.ts): a
+	 * command run per request, or a server on a port, started if nothing listens there. The machine
+	 * boots for it if it was asleep. Without /root/hooks: port 8080, started by /root/serve.sh.
 	 */
-	async proxy(m: string, path: string, method: string, headers: [string, string][], body: ArrayBuffer | null): Promise<{ status: number; headers: [string, string][]; body: ArrayBuffer }> {
+	async proxy(m: string, pathAndQuery: string, method: string, headers: [string, string][], body: ArrayBuffer | null): Promise<{ status: number; headers: [string, string][]; body: ArrayBuffer }> {
 		const { vm, disk } = await this.#ensure(m);
-		const ask = async () => {
-			const r = await this.#drive(disk, vm.fetch(`http://127.0.0.1:8080${path}`, { method, headers, body: body && method !== "GET" && method !== "HEAD" ? body : undefined }));
-			const buf = await this.#drive(disk, r.arrayBuffer());
-			return { status: r.status, headers: [...r.headers].filter(([k]) => !/^(connection|keep-alive|transfer-encoding)$/i.test(k)) as [string, string][], body: buf };
-		};
+		const q = pathAndQuery.indexOf("?");
+		const path = q < 0 ? pathAndQuery : pathAndQuery.slice(0, q), query = q < 0 ? "" : pathAndQuery.slice(q);
 		try {
-			return await ask();
-		} catch (first) {
-			const has = await this.#drive(disk, vm.exec("/bin/sh", ["-c", "test -f /root/serve.sh && (cd /root && setsid sh serve.sh </dev/null >/tmp/serve.log 2>&1 &) && echo started"], { user: "root", timeout: 10_000 }));
-			if (!has.stdout.includes("started")) {
-				const msg = "Nothing is serving on port 8080 in this computer. Start a server there (for example: cd ~/site/public && python3 -m http.server 8080), or put a start command in /root/serve.sh.";
-				return { status: 502, headers: [["content-type", "text/plain; charset=utf-8"]], body: new TextEncoder().encode(msg).buffer as ArrayBuffer };
+			const file = await this.#readHooks(vm, disk);
+			const hook = matchHook(file.exists ? file.hooks : DEFAULT_HOOKS, method, path);
+			if (!hook) return text(404, `No hook for ${method} ${path} in ${HOOKS_FILE}.\n${file.errors.map(e => e + "\n").join("")}`);
+			if (hook.action.kind === "run") return await this.#runHook(vm, disk, hook.action.cmd, method, path, query, headers, body);
+			const { port, start } = hook.action;
+			if (!file.exists) {
+				const has = await this.#drive(disk, vm.exec("/bin/sh", ["-c", "test -f /root/serve.sh && echo yes"], { user: "root", timeout: 10_000 }));
+				if (!has.stdout.includes("yes")) return text(502, "Nothing is serving on port 8080 in this computer. Start a server there (for example: cd ~/site/public && python3 -m http.server 8080), put a start command in /root/serve.sh, or route requests in /root/hooks (run `hooks` in the computer to see how).\n");
 			}
-			// The guest only runs while a request drives it: wait by driving, or the server never starts.
-			// ~40 s: workerd's first start in a fresh fork pages its binary in from R2 (~20 s).
-			for (let i = 0; i < 80; i++) {
-				await this.#drive(disk, new Promise(r => setTimeout(r, 500)));
-				try { return await ask(); } catch {}
+			const ask = async () => {
+				const r = await this.#drive(disk, vm.fetch(`http://127.0.0.1:${port}${pathAndQuery}`, { method, headers, body: body && method !== "GET" && method !== "HEAD" ? body : undefined }));
+				const buf = await this.#drive(disk, r.arrayBuffer());
+				return { status: r.status, headers: [...r.headers].filter(([k]) => !/^(connection|keep-alive|transfer-encoding)$/i.test(k)) as [string, string][], body: buf };
+			};
+			try {
+				return await ask();
+			} catch (first) {
+				if (!start) return text(502, `Nothing is listening on port ${port} in this computer (${HOOKS_FILE} line ${hook.line}). Add a start command after the port to start it on demand.\n`);
+				if (!(await this.#startServer(vm, disk, port, start))) throw first;
+				try { return await ask(); } catch {
+					const log = await this.#drive(disk, vm.exec("/bin/sh", ["-c", `tail -c 2000 /tmp/hook-${port}.log`], { user: "root", timeout: 10_000 }));
+					return text(502, `Started \`${start}\` for port ${port}, but nothing answered there within 40 s. Its output (/tmp/hook-${port}.log):\n${log.stdout}`);
+				}
 			}
-			throw first;
 		} finally {
 			this.#lastUse = Date.now();
+		}
+	}
+
+	/** /root/hooks, read at most every 3 s (a request costs one cat in the guest). */
+	async #readHooks(vm: KernelInstance, disk: PagedDisk, fresh = false) {
+		if (!fresh && this.#hooks && Date.now() - this.#hooks.at < 3000) return this.#hooks;
+		const r = await this.#drive(disk, vm.exec("/bin/sh", ["-c", `test -f ${HOOKS_FILE} && echo HOOKS && cat ${HOOKS_FILE}`], { user: "root", timeout: 10_000 }));
+		const exists = r.stdout.startsWith("HOOKS\n");
+		const { hooks, errors } = exists ? parseHooks(r.stdout.slice(6)) : { hooks: [], errors: [] };
+		return (this.#hooks = { at: Date.now(), exists, hooks, errors });
+	}
+
+	/** Start a port hook's server once, however many requests are waiting for it. */
+	#startServer(vm: KernelInstance, disk: PagedDisk, port: number, start: string): Promise<boolean> {
+		let p = this.#starting.get(port);
+		if (!p) {
+			p = (async () => {
+				const cmd = `(cd /root && setsid sh -c ${shq(start)} </dev/null >/tmp/hook-${port}.log 2>&1 &)`;
+				await this.#drive(disk, vm.exec("/bin/sh", ["-c", cmd], { user: "root", timeout: 10_000 }));
+				// The guest only runs while a request drives it: wait by driving, or the server never starts.
+				// ~40 s: workerd's first start in a fresh fork pages its binary in from R2 (~20 s).
+				for (let i = 0; i < 80; i++) {
+					await this.#drive(disk, new Promise(r => setTimeout(r, 500)));
+					try { await this.#drive(disk, vm.fetch(`http://127.0.0.1:${port}/`, { method: "HEAD" })); return true; } catch {}
+				}
+				return false;
+			})().finally(() => this.#starting.delete(port));
+			this.#starting.set(port, p);
+		}
+		return p;
+	}
+
+	/** A run hook: the command gets the request CGI-style; its stdout is the response. */
+	async #runHook(vm: KernelInstance, disk: PagedDisk, cmd: string, method: string, path: string, query: string, headers: [string, string][], body: ArrayBuffer | null) {
+		const signal = AbortSignal.timeout(60_000);
+		try {
+			const r = await this.#drive(disk, vm.exec("/bin/sh", ["-c", cmd], {
+				user: "root", cwd: "/root", env: cgiEnv(method, path, query, headers),
+				input: body ? new Uint8Array(body) : "", encoding: "buffer", maxBuffer: 8 << 20, signal, timeout: 10_000,
+			}));
+			if (r.exitCode !== 0) {
+				const out = new TextDecoder().decode(r.stderr).slice(-2000) + new TextDecoder().decode(r.stdout).slice(-2000);
+				return text(500, `The hook exited with ${r.exitCode ?? "signal " + r.signal}:\n${out}`);
+			}
+			const res = cgiResponse(r.stdout);
+			return { status: res.status, headers: res.headers, body: res.body.slice().buffer as ArrayBuffer };
+		} catch (e) {
+			if (signal.aborted) return text(504, "The hook ran for more than 60 s.\n");
+			throw e;
 		}
 	}
 
