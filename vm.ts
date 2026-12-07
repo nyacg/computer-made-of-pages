@@ -37,14 +37,28 @@ export interface Env extends LimitEnv {
 }
 
 // unkernel runs one kernel per thread, and Cloudflare may put several objects in one isolate.
-let kernelInUse = false;
-async function acquireKernel() {
+// The holder is named: an object that was reset (storage timeout, memory) leaves its kernel's
+// lock behind in the isolate, and a fresh instance of the same machine would otherwise be
+// refused until the isolate went away. Cloudflare runs one instance of an object at a time, so
+// a holder with our own name is dead: stop its kernel and take over.
+let kernelHolder: { m: string; vm?: KernelInstance } | null = null;
+async function acquireKernel(m: string) {
 	const deadline = Date.now() + 10_000;
-	while (kernelInUse) {
+	while (kernelHolder) {
+		if (kernelHolder.m === m) {
+			console.log(`[kernel] taking over from a reset instance of ${m}`);
+			await kernelHolder.vm?.stop().catch(() => {});
+			break;
+		}
 		if (Date.now() >= deadline) throw new Error("another machine holds this isolate's kernel");
 		await new Promise(r => setTimeout(r, 100));
 	}
-	kernelInUse = true;
+	const holder = { m };
+	kernelHolder = holder;
+	return holder as { m: string; vm?: KernelInstance };
+}
+function releaseKernel(holder: { m: string }) {
+	if (kernelHolder === holder) kernelHolder = null;
 }
 
 const MODES: MissMode[] = ["prefill", "pump", "direct"];
@@ -236,7 +250,7 @@ export class Vm extends DurableObject<Env> {
 		const res = await this.env.ASSETS.fetch("https://assets.internal/alpine.erofs");
 		if (!res.ok) throw new Error("missing alpine.erofs asset");
 		const distro = new Uint8Array(await res.arrayBuffer());
-		await acquireKernel();
+		const holder = await acquireKernel(disk.machine);
 		try {
 			for (let attempt = 1; ; attempt++) {
 				const vm = await this.#drive(disk, createKernel({
@@ -267,7 +281,8 @@ export class Vm extends DurableObject<Env> {
 					if (r.exitCode !== 0) throw new Error(`guest setup failed: ${r.stderr}`);
 					this.#boot = { ms: Date.now() - t0, prefill, mode: disk.missMode, attempts: attempt };
 					console.log(`[boot] ${JSON.stringify(this.#boot)}`);
-					this.ctx.waitUntil(vm.exited.finally(() => { kernelInUse = false; }));
+					holder.vm = vm;
+					this.ctx.waitUntil(vm.exited.finally(() => releaseKernel(holder)));
 					this.#vm = vm;
 					return vm;
 				} catch (e) {
@@ -279,7 +294,7 @@ export class Vm extends DurableObject<Env> {
 				}
 			}
 		} catch (e) {
-			kernelInUse = false;
+			releaseKernel(holder);
 			throw e;
 		}
 	}
