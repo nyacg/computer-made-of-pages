@@ -72,7 +72,7 @@ export default {
     const name = url.searchParams.get("name") ?? "counter";
     const stub = env.COUNTER.get(env.COUNTER.idFromName(name));
     if (url.pathname === "/spin") {
-      const n = Math.min(Math.max(Number(url.searchParams.get("n")) || 1e6, 1), 1e9);
+      const n = Math.min(Math.max(Number(url.searchParams.get("n")) || 1e6, 1), 2e6); // ~7 s two levels down; much more resets the object
       return Response.json({ n, x: await stub.spin(n) });
     }
     const { n, first } = await stub.visit();
