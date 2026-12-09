@@ -75,6 +75,8 @@ export default {
       const n = Math.min(Math.max(Number(url.searchParams.get("n")) || 1e6, 1), 2e6); // ~7 s two levels down; much more resets the object
       return Response.json({ n, x: await stub.spin(n) });
     }
+    // HEAD is the preview proxy asking whether the server is up: not a visit.
+    if (req.method === "HEAD") return new Response(null, { status: 204 });
     const { n, first } = await stub.visit();
     if ((req.headers.get("accept") ?? "").includes("text/html")) {
       return new Response(page(name, n, first), { headers: { "content-type": "text/html; charset=utf-8" } });
